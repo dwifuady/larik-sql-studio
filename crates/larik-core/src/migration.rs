@@ -1126,6 +1126,7 @@ fn write_migrated_data(
             auto_archive_enabled,
             auto_archive_days,
             check_for_updates: true,
+            animations_enabled: true,
             window_placement: None,
         };
         Some(serde_json::to_string(&state)?)

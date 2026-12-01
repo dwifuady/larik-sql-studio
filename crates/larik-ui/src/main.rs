@@ -6,6 +6,7 @@ mod grid_actions_ui;
 mod history_page;
 mod mcp_bridge;
 mod mcp_page;
+mod motion;
 mod notes_ui;
 mod results_table;
 mod settings_page;

@@ -6,9 +6,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px, rgb,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, div, px, rgb,
 };
 use larik_core::run_log::{
     RUN_LOG_RETENTION_CHOICES, RunLogRecord, format_day_label, format_duration_ms,
@@ -18,6 +18,7 @@ use larik_core::{
     ArchivedTabState, MAX_AUTO_ARCHIVE_DAYS, MIN_AUTO_ARCHIVE_DAYS, SpaceState, StudioState,
 };
 
+use crate::motion::{animate_page_enter, animate_section_enter};
 use crate::studio::StudioView;
 use crate::theme::{StudioPalette, parse_hex_color};
 
@@ -53,6 +54,7 @@ pub struct HistoryPageState {
     pub retention_menu_open: bool,
     pub confirming_clear_archive: bool,
     pub banner_status: Option<SharedString>,
+    pub segment_gen: u64,
 }
 
 impl HistoryPageState {
@@ -130,6 +132,7 @@ impl HistoryPageState {
             retention_menu_open: false,
             confirming_clear_archive: false,
             banner_status: None,
+            segment_gen: 0,
         }
     }
 
@@ -172,7 +175,7 @@ pub fn render_history_page(
         }
     };
 
-    v_flex()
+    let page_el = v_flex()
         .id("history-page-root")
         .relative()
         .flex_1()
@@ -272,13 +275,25 @@ pub fn render_history_page(
                     }),
                 )),
         )
-        .child(match page.segment {
-            HistorySegment::Runs => render_runs_segment(page, state, active_space, palette, cx)
-                .into_any_element(),
-            HistorySegment::Archived => {
-                render_archived_segment(page, state, palette, cx).into_any_element()
-            }
-        })
+        .child(animate_section_enter(
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .overflow_hidden()
+                .child(match page.segment {
+                    HistorySegment::Runs => {
+                        render_runs_segment(page, state, active_space, palette, cx)
+                            .into_any_element()
+                    }
+                    HistorySegment::Archived => {
+                        render_archived_segment(page, state, palette, cx).into_any_element()
+                    }
+                }),
+            ElementId::NamedInteger("history-segment-enter".into(), page.segment_gen),
+        ));
+
+    animate_page_enter(page_el, "history-page-enter")
 }
 
 fn render_segment_item(

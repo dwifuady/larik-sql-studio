@@ -15,6 +15,7 @@ use gpui_kit::{
 use larik_core::SPACE_COLORS;
 use larik_data::{ConnectionProfile, DatabaseProvider, ProviderCatalog, ProviderSettingKind};
 
+use crate::motion::animate_card_enter;
 use crate::theme::{StudioPalette, parse_hex_color};
 
 pub const WORKSPACE_ICONS: &[(&str, &str, IconName)] = &[
@@ -308,7 +309,7 @@ pub fn render_connection_modal<V: 'static>(
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, backdrop_close)
-        .child(
+        .child(animate_card_enter(
             div()
                 .id("connection-modal-card")
                 .w(px(440.0))
@@ -1015,7 +1016,9 @@ pub fn render_connection_modal<V: 'static>(
                                 .child("Cancel"),
                         ),
                 ),
-        )
+            "connection-modal-enter",
+            8.0,
+        ))
 }
 
 fn render_setting_field<V: 'static>(

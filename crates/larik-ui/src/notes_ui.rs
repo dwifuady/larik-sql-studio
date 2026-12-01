@@ -18,6 +18,7 @@ use larik_core::notes::{
 use larik_core::{SpaceState, TabState};
 use larik_data::EditorLanguage;
 
+use crate::motion::animate_drawer_enter;
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
 
@@ -357,7 +358,7 @@ pub fn render_notes_pane(
 
     let mono_font = cx.theme().mono_font_family.clone();
 
-    v_flex()
+    let pane = v_flex()
         .id("notes-pane")
         .w(px(NOTES_PANE_WIDTH))
         .h_full()
@@ -580,8 +581,9 @@ pub fn render_notes_pane(
                                 .text_color(palette.text_muted),
                         ),
                 ),
-        )
-        .into_any_element()
+        );
+
+    animate_drawer_enter(pane, "notes-pane-enter", 12.0).into_any_element()
 }
 
 fn render_scope_pill(
