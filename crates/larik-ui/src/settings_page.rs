@@ -8,7 +8,7 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Image, InteractiveElement as _, IntoElement, ParentElement as _,
+    AnyElement, Context, ElementId, Image, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px, rgb,
     transparent_black,
 };
@@ -18,6 +18,7 @@ use larik_core::store::StudioStore;
 use larik_data::ProviderCatalog;
 
 use crate::mcp_page::{McpSettingsState, render_ai_agents_section};
+use crate::motion::{animate_page_enter, animate_section_enter, transition_px};
 use crate::snippets_page::{SnippetsPageState, render_snippets_section};
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
@@ -35,6 +36,7 @@ pub enum SettingsSection {
 
 pub struct SettingsPageState {
     pub active_section: SettingsSection,
+    pub section_gen: u64,
     pub nav_collapsed: bool,
     pub agents: McpSettingsState,
     pub snippets: SnippetsPageState,
@@ -49,6 +51,7 @@ impl SettingsPageState {
     ) -> Self {
         Self {
             active_section: SettingsSection::Snippets,
+            section_gen: 0,
             nav_collapsed: false,
             agents: McpSettingsState::load(store),
             snippets: SnippetsPageState::new(snippets, window, cx),
@@ -60,22 +63,25 @@ impl SettingsPageState {
 pub fn render_settings_page(
     page: &SettingsPageState,
     theme_pref: ThemePreference,
+    animations_enabled: bool,
     check_for_updates: bool,
     update: &UpdateState,
     db_path: &Path,
     catalog: &ProviderCatalog,
     app_icon: &Arc<Image>,
     palette: StudioPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<StudioView>,
 ) -> impl IntoElement {
-    let nav_width = if page.nav_collapsed {
+    let target_nav_width = if page.nav_collapsed {
         px(52.0)
     } else {
         px(210.0)
     };
+    let nav_width = transition_px("settings-nav-width", target_nav_width, 160, window, cx);
     let collapsed = page.nav_collapsed;
     let active_section = page.active_section;
+    let section_gen = page.section_gen;
 
     v_flex()
         .size_full()
@@ -92,7 +98,7 @@ pub fn render_settings_page(
                 this.close_settings_page(cx);
             }),
         ))
-        .child(
+        .child(animate_page_enter(
             h_flex()
                 .flex_1()
                 .min_h_0()
@@ -190,29 +196,36 @@ pub fn render_settings_page(
                         .pt_2()
                         .pb_5()
                         .overflow_hidden()
-                        .child(match active_section {
-                            SettingsSection::Appearance => {
-                                render_appearance_section(theme_pref, palette, cx)
-                                    .into_any_element()
-                            }
-                            SettingsSection::AiAgents => {
-                                render_ai_agents_section(&page.agents, catalog, palette, cx)
-                                    .into_any_element()
-                            }
-                            SettingsSection::Snippets => {
-                                render_snippets_section(&page.snippets, palette, cx)
-                                    .into_any_element()
-                            }
-                            SettingsSection::Updates => {
-                                render_updates_section(check_for_updates, update, palette, cx)
-                                    .into_any_element()
-                            }
-                            SettingsSection::About => {
-                                render_about_section(db_path, palette, cx).into_any_element()
-                            }
-                        }),
+                        .child(animate_section_enter(
+                            div().size_full().child(match active_section {
+                                SettingsSection::Appearance => render_appearance_section(
+                                    theme_pref,
+                                    animations_enabled,
+                                    palette,
+                                    cx,
+                                )
+                                .into_any_element(),
+                                SettingsSection::AiAgents => {
+                                    render_ai_agents_section(&page.agents, catalog, palette, cx)
+                                        .into_any_element()
+                                }
+                                SettingsSection::Snippets => {
+                                    render_snippets_section(&page.snippets, palette, cx)
+                                        .into_any_element()
+                                }
+                                SettingsSection::Updates => {
+                                    render_updates_section(check_for_updates, update, palette, cx)
+                                        .into_any_element()
+                                }
+                                SettingsSection::About => {
+                                    render_about_section(db_path, palette, cx).into_any_element()
+                                }
+                            }),
+                            ElementId::NamedInteger("settings-section-enter".into(), section_gen),
+                        )),
                 ),
-        )
+            "settings-page-enter",
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,6 +299,7 @@ fn render_nav_item(
 
 fn render_appearance_section(
     theme_pref: ThemePreference,
+    animations_enabled: bool,
     palette: StudioPalette,
     cx: &mut Context<StudioView>,
 ) -> impl IntoElement {
@@ -297,6 +311,7 @@ fn render_appearance_section(
             v_flex()
                 .max_w(px(680.0))
                 .gap_3p5()
+                .pb_6()
                 .child(
                     v_flex()
                         .gap_1()
@@ -312,7 +327,7 @@ fn render_appearance_section(
                                 .text_size(px(12.0))
                                 .text_color(palette.text_muted)
                                 .child(
-                                    "Choose the theme for the studio. The choice is remembered on this device.",
+                                    "Customize the theme and motion for the studio. Your choices are remembered on this device.",
                                 ),
                         ),
                 )
@@ -371,14 +386,105 @@ fn render_appearance_section(
                         ),
                 )
                 .child(
+                    v_flex()
+                        .p_5()
+                        .gap_3()
+                        .rounded(px(8.0))
+                        .bg(palette.card_bg)
+                        .border_1()
+                        .border_color(palette.card_border)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.0))
+                                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                .text_color(palette.text_primary)
+                                                .child("Animations"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(palette.text_muted)
+                                                .child(
+                                                    "Subtle transitions when opening pages, switching workspaces, and adding tabs. Turn off for instant updates.",
+                                                ),
+                                        ),
+                                )
+                                .child(render_animations_toggle(
+                                    animations_enabled,
+                                    palette,
+                                    cx,
+                                )),
+                        ),
+                )
+                .child(
                     div()
                         .text_size(px(11.5))
                         .text_color(palette.text_muted)
                         .child(
-                            "Larik redraws open tabs and results immediately; nothing needs a restart.",
+                            "Larik applies appearance changes immediately; nothing needs a restart.",
                         ),
                 ),
         )
+}
+
+fn render_animations_toggle(
+    enabled: bool,
+    palette: StudioPalette,
+    cx: &mut Context<StudioView>,
+) -> AnyElement {
+    let coral = rgb(0xF27B5E);
+
+    h_flex()
+        .id("settings-animations-toggle")
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.set_animations_enabled(!enabled, cx);
+        }))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .text_color(if enabled {
+                    palette.text_primary
+                } else {
+                    palette.text_muted
+                })
+                .child(if enabled { "On" } else { "Off" }),
+        )
+        .child(
+            div()
+                .w(px(40.0))
+                .h(px(22.0))
+                .flex_shrink_0()
+                .rounded_full()
+                .p(px(2.5))
+                .flex()
+                .items_center()
+                .when(enabled, |d| d.justify_end().bg(coral))
+                .when(!enabled, |d| {
+                    d.justify_start()
+                        .bg(palette.subtle_fill)
+                        .border_1()
+                        .border_color(palette.card_border)
+                })
+                .child(div().size(px(15.0)).rounded_full().bg(if enabled {
+                    rgb(0x1C1412).into()
+                } else {
+                    palette.text_secondary
+                })),
+        )
+        .into_any_element()
 }
 
 fn render_theme_radio(

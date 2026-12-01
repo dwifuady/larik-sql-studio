@@ -15,6 +15,7 @@ use larik_update::{
     UpdateService, can_self_update,
 };
 
+use crate::motion::animate_bottom_card_enter;
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
 
@@ -267,7 +268,7 @@ pub(crate) fn render_update_banner(
     let action_label = state.action_label();
     let can_act = state.can_act();
 
-    v_flex()
+    let banner = v_flex()
         .id("update-banner")
         .absolute()
         .right(px(20.0))
@@ -383,8 +384,9 @@ pub(crate) fn render_update_banner(
                         )
                     }),
             )
-        })
-        .into_any_element()
+        });
+
+    animate_bottom_card_enter(banner, "update-banner-enter", 44.0, 10.0).into_any_element()
 }
 
 pub(crate) fn render_check_toggle(

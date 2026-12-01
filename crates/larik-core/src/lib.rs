@@ -198,6 +198,8 @@ pub struct StudioState {
     pub auto_archive_days: u32,
     #[serde(default = "default_true")]
     pub check_for_updates: bool,
+    #[serde(default = "default_true")]
+    pub animations_enabled: bool,
     #[serde(default)]
     pub window_placement: Option<WindowPlacementState>,
 }
@@ -304,6 +306,7 @@ ORDER BY name;\n"
             auto_archive_enabled: true,
             auto_archive_days: DEFAULT_AUTO_ARCHIVE_DAYS,
             check_for_updates: true,
+            animations_enabled: true,
             window_placement: None,
         }
     }
@@ -311,6 +314,21 @@ ORDER BY name;\n"
     pub fn effective_auto_archive_days(&self) -> u32 {
         self.auto_archive_days
             .clamp(MIN_AUTO_ARCHIVE_DAYS, MAX_AUTO_ARCHIVE_DAYS)
+    }
+
+    pub fn reorder_space(&mut self, dragged_id: &str, target_id: &str) -> bool {
+        if dragged_id == target_id {
+            return false;
+        }
+        let Some(from) = self.spaces.iter().position(|s| s.id == dragged_id) else {
+            return false;
+        };
+        let Some(to) = self.spaces.iter().position(|s| s.id == target_id) else {
+            return false;
+        };
+        let space = self.spaces.remove(from);
+        self.spaces.insert(to, space);
+        true
     }
 
     pub fn run_auto_archive(&mut self, now: DateTime<Utc>) -> Vec<String> {
@@ -971,6 +989,7 @@ mod tests {
             auto_archive_enabled: true,
             auto_archive_days: 30,
             check_for_updates: true,
+            animations_enabled: true,
             window_placement: None,
         };
 
@@ -1018,5 +1037,73 @@ mod tests {
         assert!(state.spaces[0].groups.is_empty());
         assert_eq!(state.spaces[0].tabs[0].group_id, None);
         assert_eq!(state.archived_tabs[0].group_name, None);
+        assert!(state.animations_enabled);
+    }
+
+    #[test]
+    fn animations_enabled_setting_round_trips_through_json() {
+        let catalog = ProviderCatalog::new();
+        let mut state = StudioState::seed_default(&catalog);
+        assert!(state.animations_enabled);
+
+        state.animations_enabled = false;
+        let json = serde_json::to_string(&state).expect("serialize state");
+        let parsed: StudioState = serde_json::from_str(&json).expect("deserialize state");
+        assert!(!parsed.animations_enabled);
+    }
+
+    #[test]
+    fn reorder_space_moves_workspace_down_up_and_ignores_invalid_targets() {
+        let make_named_space = |id: &str| SpaceState {
+            id: id.to_string(),
+            name: id.to_string(),
+            color: "#6366F1".to_string(),
+            icon: None,
+            profile: ConnectionProfile::new("demo"),
+            active_database: None,
+            active_tab_id: None,
+            tabs: Vec::new(),
+            groups: Vec::new(),
+            is_hidden: false,
+        };
+        let mut studio = StudioState {
+            spaces: vec![
+                make_named_space("a"),
+                make_named_space("b"),
+                make_named_space("c"),
+            ],
+            active_space_id: Some("a".to_string()),
+            archived_tabs: Vec::new(),
+            query_counter: 1,
+            theme: ThemePreference::Dark,
+            schema_pane_open: false,
+            notes_pane_open: false,
+            rail_open: true,
+            auto_archive_enabled: true,
+            auto_archive_days: 30,
+            check_for_updates: true,
+            animations_enabled: true,
+            window_placement: None,
+        };
+
+        fn ids(s: &StudioState) -> Vec<&str> {
+            s.spaces.iter().map(|sp| sp.id.as_str()).collect()
+        }
+
+        assert!(!studio.reorder_space("a", "a"));
+        assert!(!studio.reorder_space("missing", "b"));
+        assert!(!studio.reorder_space("a", "missing"));
+
+        assert!(studio.reorder_space("a", "c"));
+        assert_eq!(ids(&studio), vec!["b", "c", "a"]);
+
+        assert!(studio.reorder_space("a", "b"));
+        assert_eq!(ids(&studio), vec!["a", "b", "c"]);
+
+        assert!(studio.reorder_space("a", "b"));
+        assert_eq!(ids(&studio), vec!["b", "a", "c"]);
+
+        assert!(studio.reorder_space("c", "a"));
+        assert_eq!(ids(&studio), vec!["b", "c", "a"]);
     }
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
+use gpui_kit::base::MotionReveal;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, Enter, IndentInline, Input, InputEditsEvent, InputEvent, InputState,
@@ -21,10 +22,10 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
+    FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
+    KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, WindowBounds, div, hsla, px, rgb, transparent_black,
     uniform_list,
 };
@@ -151,6 +152,11 @@ use crate::grid_actions_ui::{
 use crate::history_page::{HistoryPageState, HistorySegment, render_history_page};
 use crate::mcp_bridge::{McpBridgeCommand, start_mcp_pipe_server};
 use crate::mcp_page::{AgentClientKind, PendingMcpApproval, render_mcp_approval_modal};
+use crate::motion::{
+    DRAWER_ENTER_MS, SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_SWITCH_MS,
+    animate_card_enter, animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
+    apply_animation_preference, is_animating, sample_oneshot,
+};
 use crate::notes_ui::{
     DeletedNoteUndo, NoteEditorPopupState, NoteEntry, NoteScope, anchor_line_range,
     compute_editor_markers, render_editor_note_overlays, render_note_editor_popover,
@@ -247,6 +253,14 @@ struct DraggedResultTab {
     tab_id: String,
     result_id: String,
     title: SharedString,
+}
+
+#[derive(Clone)]
+struct DraggedWorkspace {
+    space_id: String,
+    name: SharedString,
+    accent: Hsla,
+    from_index: usize,
 }
 
 struct DragGhostView {
@@ -606,6 +620,14 @@ pub struct StudioView {
 
     _window_bounds_sub: Subscription,
     window_bounds_save_gen: u64,
+
+    space_switch_gen: u64,
+    space_switch_dir: f32,
+    tab_switch_gen: u64,
+    tab_add_gen: u64,
+    recent_tab_anim: Option<(String, u64)>,
+    rail_toggle_gen: u64,
+    workspace_return_gen: u64,
 }
 
 impl StudioView {
@@ -633,6 +655,7 @@ impl StudioView {
                 .collect()
         });
         apply_larik_theme(state.theme, Some(window), cx);
+        apply_animation_preference(state.animations_enabled, cx);
 
         let initial_sql = state
             .active_space()
@@ -839,6 +862,13 @@ impl StudioView {
             update: UpdateState::new(update_root),
             _window_bounds_sub,
             window_bounds_save_gen: 0,
+            space_switch_gen: 0,
+            space_switch_dir: 1.0,
+            tab_switch_gen: 0,
+            tab_add_gen: 0,
+            recent_tab_anim: None,
+            rail_toggle_gen: 0,
+            workspace_return_gen: 0,
         };
 
         view.load_notes_from_store();
@@ -1411,6 +1441,18 @@ impl StudioView {
             cx.notify();
             return;
         }
+        let prev_idx = self
+            .state
+            .active_space_id
+            .as_deref()
+            .and_then(|id| self.state.spaces.iter().position(|s| s.id == id));
+        let next_idx = self.state.spaces.iter().position(|s| s.id == space_id);
+        self.space_switch_dir = match (prev_idx, next_idx) {
+            (Some(p), Some(n)) if n < p => -1.0,
+            _ => 1.0,
+        };
+        self.space_switch_gen = self.space_switch_gen.wrapping_add(1);
+        self.recent_tab_anim = None;
         self.state.active_space_id = Some(space_id);
         self.ensure_active_space_in_footer_window();
         self.workspace_dropdown_open = false;
@@ -1502,6 +1544,7 @@ impl StudioView {
             return;
         }
         self.managing_workspaces = false;
+        self.workspace_return_gen = self.workspace_return_gen.wrapping_add(1);
         cx.notify();
     }
 
@@ -1544,6 +1587,7 @@ impl StudioView {
         self.managing_settings = false;
         self.settings_page = None;
         self.mcp_activity_poll_gen = self.mcp_activity_poll_gen.wrapping_add(1);
+        self.workspace_return_gen = self.workspace_return_gen.wrapping_add(1);
         cx.notify();
     }
 
@@ -1553,7 +1597,10 @@ impl StudioView {
         cx: &mut Context<Self>,
     ) {
         let should_poll = if let Some(p) = self.settings_page.as_mut() {
-            p.active_section = section;
+            if p.active_section != section {
+                p.active_section = section;
+                p.section_gen = p.section_gen.wrapping_add(1);
+            }
             if section == SettingsSection::AiAgents {
                 let _ = self.store.save_snapshot_only(&self.state, &self.catalog);
                 p.agents.refresh(&self.store);
@@ -2067,6 +2114,19 @@ impl StudioView {
         cx.notify();
     }
 
+    fn reorder_workspace(
+        &mut self,
+        dragged_id: &str,
+        target_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.reorder_space(dragged_id, target_id) {
+            self.ensure_active_space_in_footer_window();
+            self.persist(cx);
+            cx.notify();
+        }
+    }
+
     fn delete_workspace(
         &mut self,
         space_id: String,
@@ -2411,9 +2471,12 @@ impl StudioView {
                 group_id: None,
                 last_accessed_at: now_rfc3339(),
             });
-            space.active_tab_id = Some(tab_id);
+            space.active_tab_id = Some(tab_id.clone());
         }
 
+        self.tab_add_gen = self.tab_add_gen.wrapping_add(1);
+        self.recent_tab_anim = Some((tab_id, self.tab_add_gen));
+        self.tab_switch_gen = self.tab_switch_gen.wrapping_add(1);
         self.history_page = None;
         self.rail_context_menu = None;
         self.cancel_result_rename(cx);
@@ -2462,6 +2525,7 @@ impl StudioView {
                 }
             }
         }
+        self.tab_switch_gen = self.tab_switch_gen.wrapping_add(1);
         self.cancel_rename(cx);
         self.cancel_group_rename(cx);
         self.cancel_result_rename(cx);
@@ -2802,6 +2866,9 @@ impl StudioView {
             restored_info = Some((restored_id, target_space_id, restored_content));
         }
         if let Some((tab_id, target_space_id, tab_content)) = restored_info {
+            self.tab_add_gen = self.tab_add_gen.wrapping_add(1);
+            self.recent_tab_anim = Some((tab_id.clone(), self.tab_add_gen));
+            self.tab_switch_gen = self.tab_switch_gen.wrapping_add(1);
             let _ = self.store.reassign_notes_space(&tab_id, &target_space_id);
             if let Ok(mut recs) = self.store.get_notes_for_tab(&tab_id) {
                 for r in &mut recs {
@@ -3359,7 +3426,10 @@ impl StudioView {
         }
 
         if let Some(existing) = self.history_page.as_mut() {
-            existing.segment = segment;
+            if existing.segment != segment {
+                existing.segment = segment;
+                existing.segment_gen = existing.segment_gen.wrapping_add(1);
+            }
             existing.retention_days = retention_days;
             existing.scope_menu_open = false;
             existing.retention_menu_open = false;
@@ -4062,8 +4132,21 @@ impl StudioView {
 
     fn toggle_rail(&mut self, cx: &mut Context<Self>) {
         self.state.rail_open = !self.state.rail_open;
+        if self.state.rail_open {
+            self.rail_toggle_gen = self.rail_toggle_gen.wrapping_add(1);
+        }
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
+        self.persist(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn set_animations_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.state.animations_enabled == enabled {
+            return;
+        }
+        self.state.animations_enabled = enabled;
+        apply_animation_preference(enabled, cx);
         self.persist(cx);
         cx.notify();
     }
@@ -4632,6 +4715,7 @@ impl Render for StudioView {
                     el.child(render_settings_page(
                         page,
                         self.state.theme,
+                        self.state.animations_enabled,
                         self.state.check_for_updates,
                         &self.update,
                         self.store.db_path(),
@@ -4651,6 +4735,7 @@ impl Render for StudioView {
                             active_tab,
                             space_rt,
                             palette,
+                            window,
                             cx,
                         ))
                     })
@@ -4696,6 +4781,7 @@ impl Render for StudioView {
                                             tab_rt,
                                             active_table_state.as_ref(),
                                             palette,
+                                            window,
                                             cx,
                                         ))
                                         .when(self.state.notes_pane_open, |row| {
@@ -4820,6 +4906,7 @@ impl StudioView {
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
         palette: StudioPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let space_color = active_space
@@ -4877,6 +4964,31 @@ impl StudioView {
         let can_page_left = footer_start > 0;
         let can_page_right = footer_end < rail_spaces.len();
 
+        let rail_anim = if self.rail_toggle_gen > 0 {
+            let mv = sample_oneshot(
+                "rail-open",
+                self.rail_toggle_gen,
+                DRAWER_ENTER_MS,
+                window,
+                cx,
+            );
+            is_animating(mv.status).then_some(mv.value)
+        } else {
+            None
+        };
+        let space_rail_anim = if self.space_switch_gen > 0 {
+            let mv = sample_oneshot(
+                "space-rail",
+                self.space_switch_gen,
+                SPACE_SWITCH_MS,
+                window,
+                cx,
+            );
+            is_animating(mv.status).then_some((mv.value, self.space_switch_dir))
+        } else {
+            None
+        };
+
         v_flex()
             .w(px(252.0))
             .h_full()
@@ -4884,6 +4996,10 @@ impl StudioView {
             .bg(transparent_black())
             .border_r_1()
             .border_color(palette.hairline)
+            .when_some(rail_anim, |el, delta| {
+                el.left(px(-14.0 * (1.0 - delta)))
+                    .opacity(0.2 + 0.8 * delta)
+            })
             .child(
                 v_flex()
                     .px_1p5()
@@ -5176,9 +5292,9 @@ impl StudioView {
                                         true,
                                         space_color,
                                         palette,
+                                        window,
                                         cx,
-                                    )
-                                    .into_any_element(),
+                                    ),
                                 );
                             }
                         }
@@ -5197,9 +5313,9 @@ impl StudioView {
                                 true,
                                 space_color,
                                 palette,
+                                window,
                                 cx,
-                            )
-                            .into_any_element(),
+                            ),
                         );
                     }
 
@@ -5215,6 +5331,10 @@ impl StudioView {
                                     .child(
                                         v_flex()
                                             .gap_0p5()
+                                            .when_some(space_rail_anim, |list, (delta, dir)| {
+                                                list.left(px(dir * 10.0 * (1.0 - delta)))
+                                                    .opacity(0.3 + 0.7 * delta)
+                                            })
                                             .children(pinned_rows)
                                             .child(
                                                 div()
@@ -5475,9 +5595,9 @@ impl StudioView {
                                         false,
                                         space_color,
                                         palette,
+                                        window,
                                         cx,
-                                    )
-                                    .into_any_element(),
+                                    ),
                                 );
                             }
                         }
@@ -5496,9 +5616,9 @@ impl StudioView {
                                 false,
                                 space_color,
                                 palette,
+                                window,
                                 cx,
-                            )
-                            .into_any_element(),
+                            ),
                         );
                     }
                 }
@@ -5514,6 +5634,10 @@ impl StudioView {
                         v_flex()
                             .min_h_full()
                             .gap_1()
+                            .when_some(space_rail_anim, |list, (delta, dir)| {
+                                list.left(px(dir * 10.0 * (1.0 - delta)))
+                                    .opacity(0.3 + 0.7 * delta)
+                            })
                             .children(rows)
                             .child(
                                 div()
@@ -5734,7 +5858,7 @@ impl StudioView {
                     cx.notify();
                 }),
             )
-            .child(
+            .child(animate_positioned_card_enter(
                 v_flex()
                     .id("workspace-flyout-card")
                     .absolute()
@@ -6023,7 +6147,10 @@ impl StudioView {
                                     .child("Manage workspaces..."),
                             ),
                     ),
-            )
+                "workspace-flyout-enter",
+                44.0,
+                -6.0,
+            ))
     }
 
     fn render_db_flyout(
@@ -6049,7 +6176,7 @@ impl StudioView {
                     cx.notify();
                 }),
             )
-            .child(
+            .child(animate_positioned_card_enter(
                 v_flex()
                     .id("db-flyout-card")
                     .absolute()
@@ -6109,7 +6236,10 @@ impl StudioView {
                                 )
                             })
                     })),
-            )
+                "db-flyout-enter",
+                108.0,
+                -6.0,
+            ))
     }
 
     fn render_rail_context_menu(
@@ -6546,7 +6676,7 @@ impl StudioView {
                     this.close_manage_workspaces(cx);
                 }),
             ))
-            .child(
+            .child(animate_page_enter(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -6626,10 +6756,14 @@ impl StudioView {
                                             let can_move_down = idx + 1 < workspace_count;
 
                                             let sid_open = space.id.clone();
+                                            let sid_drag = space.id.clone();
+                                            let sid_over = space.id.clone();
+                                            let sid_drop = space.id.clone();
                                             let sid_up = space.id.clone();
                                             let sid_down = space.id.clone();
                                             let sid_hide = space.id.clone();
                                             let sid_edit = space.id.clone();
+                                            let space_name_drag = SharedString::from(space.name.clone());
 
                                             let initial = workspace_monogram(&space.name);
                                             let custom_icon =
@@ -6679,6 +6813,56 @@ impl StudioView {
                                                         .border_color(palette.hairline_subtle)
                                                 })
                                                 .hover(|s| s.bg(palette.subtle_hover))
+                                                .when(workspace_count > 1, |el| {
+                                                    let drag_payload = DraggedWorkspace {
+                                                        space_id: sid_drag,
+                                                        name: space_name_drag,
+                                                        accent: tint,
+                                                        from_index: idx,
+                                                    };
+                                                    el.on_drag(
+                                                        drag_payload,
+                                                        move |dragged, _, _, cx| {
+                                                            cx.new(|_| DragGhostView {
+                                                                label: dragged.name.clone(),
+                                                                accent: dragged.accent,
+                                                                bg: palette.modal_bg,
+                                                                border: palette.card_border,
+                                                                text: palette.text_primary,
+                                                            })
+                                                        },
+                                                    )
+                                                    .drag_over::<DraggedWorkspace>(
+                                                        move |style, dragged, _, _| {
+                                                            if dragged.space_id != sid_over {
+                                                                let style = style
+                                                                    .border_color(dragged.accent)
+                                                                    .bg(palette.subtle_hover);
+                                                                if dragged.from_index < idx {
+                                                                    style.border_b_2()
+                                                                } else {
+                                                                    style.border_t_2()
+                                                                }
+                                                            } else {
+                                                                style
+                                                            }
+                                                        },
+                                                    )
+                                                    .on_drop(cx.listener(
+                                                        move |this,
+                                                              dragged: &DraggedWorkspace,
+                                                              _,
+                                                              cx| {
+                                                            if dragged.space_id != sid_drop {
+                                                                this.reorder_workspace(
+                                                                    &dragged.space_id,
+                                                                    &sid_drop,
+                                                                    cx,
+                                                                );
+                                                            }
+                                                        },
+                                                    ))
+                                                })
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         this.switch_space(
@@ -6699,26 +6883,47 @@ impl StudioView {
                                                             h_flex()
                                                                 .items_center()
                                                                 .gap_0p5()
-                                                                .on_mouse_down(
-                                                                    MouseButton::Left,
-                                                                    |_, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                    },
-                                                                )
                                                                 .child(
-                                                                    Icon::new(
-                                                                        IconName::GripVertical,
-                                                                    )
-                                                                    .size(px(13.0))
-                                                                    .text_color(
-                                                                        palette
-                                                                            .text_muted
-                                                                            .opacity(0.6),
-                                                                    ),
+                                                                    div()
+                                                                        .id(SharedString::from(format!(
+                                                                            "ws-grip-{}",
+                                                                            space.id
+                                                                        )))
+                                                                        .py_1()
+                                                                        .px(px(2.0))
+                                                                        .rounded(px(4.0))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .when(workspace_count > 1, |d| {
+                                                                            d.cursor_grab().hover(|s| {
+                                                                                s.bg(palette.subtle_fill)
+                                                                            })
+                                                                        })
+                                                                        .on_click(|_, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                        })
+                                                                        .child(
+                                                                            Icon::new(
+                                                                                IconName::GripVertical,
+                                                                            )
+                                                                            .size(px(13.0))
+                                                                            .text_color(
+                                                                                palette
+                                                                                    .text_muted
+                                                                                    .opacity(0.6),
+                                                                            ),
+                                                                        ),
                                                                 )
                                                                 .when(workspace_count > 1, |el| {
                                                                     el.child(
                                                                         v_flex()
+                                                                            .on_mouse_down(
+                                                                                MouseButton::Left,
+                                                                                |_, _, cx| {
+                                                                                    cx.stop_propagation();
+                                                                                },
+                                                                            )
                                                                             .child(
                                                                                 div()
                                                                                     .id(SharedString::from(format!("ws-up-{}", space.id)))
@@ -6968,7 +7173,8 @@ impl StudioView {
                                     .child("Delete stays inside workspace settings, confirmed, and archived tabs survive it."),
                             ),
                     ),
-            )
+                "manage-workspaces-enter",
+            ))
     }
 
     fn render_group_header_row(
@@ -7119,6 +7325,7 @@ impl StudioView {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_tab_row(
         &self,
         space_id: &str,
@@ -7128,8 +7335,17 @@ impl StudioView {
         is_pinned_band: bool,
         space_color: gpui_kit::Hsla,
         palette: StudioPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> AnyElement {
+        let enter_anim = self
+            .recent_tab_anim
+            .as_ref()
+            .filter(|(id, _)| id == &tab.id)
+            .and_then(|(_, epoch)| {
+                let mv = sample_oneshot("tab-enter", *epoch, TAB_ENTER_MS, window, cx);
+                is_animating(mv.status).then_some((*epoch, mv.value))
+            });
         let space_id_owned = space_id.to_string();
         let tab_id_click = tab.id.clone();
         let tab_id_mid = tab.id.clone();
@@ -7148,10 +7364,14 @@ impl StudioView {
             .is_some_and(|rt| rt.running);
         let is_renaming = self.renaming_tab_id.as_deref() == Some(tab.id.as_str());
 
-        h_flex()
+        let row = h_flex()
             .id(SharedString::from(format!("tab-row-{}", tab.id)))
             .group("tab-row")
             .relative()
+            .when_some(enter_anim, |el, (_, delta)| {
+                el.left(px(-8.0 * (1.0 - delta)))
+                    .opacity(0.15 + 0.85 * delta)
+            })
             .when(in_group, |el| el.ml(px(14.0)))
             .pl_3()
             .pr_1p5()
@@ -7330,9 +7550,21 @@ impl StudioView {
                                 .text_color(palette.text_muted),
                         ),
                 )
-            })
+            });
+
+        if let Some((epoch, progress)) = enter_anim {
+            MotionReveal::new(
+                ElementId::NamedInteger("tab-reveal".into(), epoch),
+                progress,
+                row.into_any_element(),
+            )
+            .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_main_surface(
         &self,
         active_space: Option<&SpaceState>,
@@ -7341,6 +7573,7 @@ impl StudioView {
         tab_rt: &TabRuntime,
         active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
         palette: StudioPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let space_color = active_space
@@ -7393,12 +7626,64 @@ impl StudioView {
             Some((entry, anchor_text, popup, top_offset_px))
         });
 
+        let space_main_anim = if self.space_switch_gen > 0 {
+            let mv = sample_oneshot(
+                "space-main",
+                self.space_switch_gen,
+                SPACE_SWITCH_MS,
+                window,
+                cx,
+            );
+            is_animating(mv.status).then_some((mv.value, self.space_switch_dir))
+        } else {
+            None
+        };
+        let return_anim = if self.workspace_return_gen > 0 {
+            let mv = sample_oneshot(
+                "ws-return",
+                self.workspace_return_gen,
+                SECTION_ENTER_MS,
+                window,
+                cx,
+            );
+            is_animating(mv.status).then_some(mv.value)
+        } else {
+            None
+        };
+        let tab_main_anim = if self.tab_switch_gen > 0 {
+            let mv = sample_oneshot(
+                "tab-main",
+                self.tab_switch_gen,
+                TAB_SWITCH_MS,
+                window,
+                cx,
+            );
+            is_animating(mv.status).then_some(mv.value)
+        } else {
+            None
+        };
+
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .min_h_0()
             .overflow_hidden()
+            .when_some(space_main_anim, |el, (delta, dir)| {
+                el.left(px(dir * 10.0 * (1.0 - delta)))
+                    .opacity(0.35 + 0.65 * delta)
+            })
+            .when(space_main_anim.is_none(), |el| {
+                el.when_some(return_anim, |el, delta| {
+                    el.top(px(6.0 * (1.0 - delta))).opacity(0.3 + 0.7 * delta)
+                })
+                .when(return_anim.is_none(), |el| {
+                    el.when_some(tab_main_anim, |el, delta| {
+                        el.top(px(3.0 * (1.0 - delta)))
+                            .opacity(0.65 + 0.35 * delta)
+                    })
+                })
+            })
             .child(
                 h_flex()
                     .h(px(38.0))
@@ -8314,7 +8599,7 @@ impl StudioView {
                     this.close_db_palette(cx);
                 }),
             )
-            .child(
+            .child(animate_card_enter(
                 v_flex()
                     .id("db-palette-card")
                     .w(px(420.0))
@@ -8482,7 +8767,9 @@ impl StudioView {
                                 el.children(items)
                             }),
                     ),
-            )
+                "db-palette-enter",
+                -8.0,
+            ))
     }
 
     fn render_schema_drawer(
@@ -8505,7 +8792,7 @@ impl StudioView {
             .or_else(|| active_space.and_then(|s| s.active_database.as_deref()))
             .map(str::to_string);
 
-        v_flex()
+        let drawer = v_flex()
             .w(px(292.0))
             .h_full()
             .flex_shrink_0()
@@ -8651,7 +8938,9 @@ impl StudioView {
                     )
                     .child(Scrollbar::vertical(&self.schema_scroll_handle))
                     .into_any_element()
-            })
+            });
+
+        animate_drawer_enter(drawer, "schema-drawer-enter", -12.0)
     }
 
     fn render_schema_row(
