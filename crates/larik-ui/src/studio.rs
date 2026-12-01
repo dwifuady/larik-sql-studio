@@ -23,9 +23,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
     Focusable, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    WindowBounds, div, hsla, px, rgb, transparent_black, uniform_list,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, WindowBounds, div, hsla, px, rgb, transparent_black,
+    uniform_list,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
@@ -38,6 +39,79 @@ fn footer_space_window(total: usize, offset: usize) -> (usize, usize) {
     let max_start = total - FOOTER_MAX_WORKSPACES;
     let start = offset.min(max_start);
     (start, start + FOOTER_MAX_WORKSPACES)
+}
+
+fn filter_palette_databases<'a>(
+    databases: &'a [DatabaseInfo],
+    query_lower: &str,
+) -> Vec<&'a DatabaseInfo> {
+    databases
+        .iter()
+        .filter(|d| query_lower.is_empty() || d.name.to_ascii_lowercase().contains(query_lower))
+        .collect()
+}
+
+fn initial_db_palette_selection(
+    filtered: &[&DatabaseInfo],
+    current_db: Option<&str>,
+    query_lower: &str,
+) -> Option<usize> {
+    if query_lower.is_empty() {
+        if let Some(cur) = current_db {
+            if let Some(ix) = filtered
+                .iter()
+                .position(|d| d.is_accessible && d.name.eq_ignore_ascii_case(cur))
+            {
+                return Some(ix);
+            }
+        }
+    }
+    filtered.iter().position(|d| d.is_accessible)
+}
+
+fn resolve_db_palette_selection(
+    filtered: &[&DatabaseInfo],
+    stored: Option<usize>,
+    current_db: Option<&str>,
+    query_lower: &str,
+) -> Option<usize> {
+    if let Some(ix) = stored {
+        if filtered.get(ix).is_some_and(|d| d.is_accessible) {
+            return Some(ix);
+        }
+    }
+    initial_db_palette_selection(filtered, current_db, query_lower)
+}
+
+fn step_db_palette_selection(
+    filtered: &[&DatabaseInfo],
+    current: Option<usize>,
+    delta: isize,
+) -> Option<usize> {
+    let len = filtered.len();
+    if len == 0 {
+        return None;
+    }
+
+    let start = match current {
+        Some(ix) if ix < len => ix,
+        _ => {
+            if delta >= 0 {
+                len - 1
+            } else {
+                0
+            }
+        }
+    };
+
+    let mut next = start;
+    for _ in 0..len {
+        next = (next as isize + delta).rem_euclid(len as isize) as usize;
+        if filtered[next].is_accessible {
+            return Some(next);
+        }
+    }
+    None
 }
 
 use larik_core::mcp::{
@@ -105,6 +179,9 @@ gpui_kit::actions!(
         OpenHistory,
         NewNote,
         DismissModal,
+        DbPaletteUp,
+        DbPaletteDown,
+        DbPaletteConfirm,
         AcceptCompletionOrIndent,
         GridCopy,
         GridCopyWithHeaders,
@@ -137,6 +214,9 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-h", OpenHistory, None),
         KeyBinding::new("ctrl-alt-n", NewNote, None),
         KeyBinding::new("escape", DismissModal, Some("StudioModal")),
+        KeyBinding::new("up", DbPaletteUp, Some("DbPalette")),
+        KeyBinding::new("down", DbPaletteDown, Some("DbPalette")),
+        KeyBinding::new("enter", DbPaletteConfirm, Some("DbPalette")),
         KeyBinding::new("tab", AcceptCompletionOrIndent, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-space", ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-c", GridCopy, Some("DataTable")),
@@ -495,6 +575,8 @@ pub struct StudioView {
     last_grouping_ids: Vec<String>,
     db_palette_open: bool,
     db_palette_input: Option<Entity<InputState>>,
+    db_palette_selected: Option<usize>,
+    db_palette_scroll_handle: ScrollHandle,
     _db_palette_sub: Option<Subscription>,
     modal: Option<ConnectionModal>,
     copied_toast: bool,
@@ -731,6 +813,8 @@ impl StudioView {
             last_grouping_ids: Vec::new(),
             db_palette_open: false,
             db_palette_input: None,
+            db_palette_selected: None,
+            db_palette_scroll_handle: ScrollHandle::new(),
             _db_palette_sub: None,
             modal: None,
             copied_toast: false,
@@ -2182,20 +2266,21 @@ impl StudioView {
         self.cancel_group_rename(cx);
 
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter databases… (Enter to open)")
+            InputState::new(window, cx)
+                .placeholder("Filter databases… (↑↓ navigate, Enter to open)")
         });
         let sub = cx.subscribe_in(&input, window, |this, entity, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::Change => {
+                    let query = entity.read(cx).value().trim().to_ascii_lowercase();
+                    this.reset_db_palette_selection(&query);
                     cx.notify();
                 }
-                InputEvent::PressEnter { .. } => {
-                    let query = entity.read(cx).value().trim().to_ascii_lowercase();
-                    let picked = this.first_matching_accessible_db(&query);
-                    if let Some(db) = picked {
-                        this.close_db_palette(cx);
-                        this.new_tab_for_database(Some(db), window, cx);
-                    }
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false,
+                } => {
+                    this.confirm_db_palette_selection(window, cx);
                 }
                 _ => {}
             }
@@ -2203,6 +2288,8 @@ impl StudioView {
         input.update(cx, |s, cx| s.focus(window, cx));
         self.db_palette_open = true;
         self.db_palette_input = Some(input);
+        self.db_palette_scroll_handle = ScrollHandle::new();
+        self.reset_db_palette_selection("");
         self._db_palette_sub = Some(sub);
         cx.notify();
     }
@@ -2213,18 +2300,85 @@ impl StudioView {
         }
         self.db_palette_open = false;
         self.db_palette_input = None;
+        self.db_palette_selected = None;
         self._db_palette_sub = None;
         cx.notify();
     }
 
-    fn first_matching_accessible_db(&self, query_lower: &str) -> Option<String> {
-        let space_id = self.active_space_id()?;
-        let rt = self.space_runtime.get(&space_id)?;
-        rt.databases
-            .iter()
-            .filter(|d| d.is_accessible)
-            .find(|d| query_lower.is_empty() || d.name.to_ascii_lowercase().contains(query_lower))
-            .map(|d| d.name.clone())
+    fn db_palette_query(&self, cx: &App) -> String {
+        self.db_palette_input
+            .as_ref()
+            .map(|i| i.read(cx).value().trim().to_ascii_lowercase())
+            .unwrap_or_default()
+    }
+
+    fn reset_db_palette_selection(&mut self, query_lower: &str) {
+        let current_db = self.active_tab_database();
+        let next = self
+            .active_space_id()
+            .and_then(|id| self.space_runtime.get(&id))
+            .and_then(|rt| {
+                let filtered = filter_palette_databases(&rt.databases, query_lower);
+                initial_db_palette_selection(&filtered, current_db.as_deref(), query_lower)
+            });
+        self.db_palette_selected = next;
+        if let Some(ix) = next {
+            self.db_palette_scroll_handle.scroll_to_item(ix);
+        }
+    }
+
+    fn move_db_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if !self.db_palette_open {
+            return;
+        }
+        let query = self.db_palette_query(cx);
+        let current_db = self.active_tab_database();
+        let next = self
+            .active_space_id()
+            .and_then(|id| self.space_runtime.get(&id))
+            .and_then(|rt| {
+                let filtered = filter_palette_databases(&rt.databases, &query);
+                let current = resolve_db_palette_selection(
+                    &filtered,
+                    self.db_palette_selected,
+                    current_db.as_deref(),
+                    &query,
+                );
+                step_db_palette_selection(&filtered, current, delta)
+            });
+        self.db_palette_selected = next;
+        if let Some(ix) = next {
+            self.db_palette_scroll_handle.scroll_to_item(ix);
+        }
+        cx.notify();
+    }
+
+    fn confirm_db_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.db_palette_open {
+            return;
+        }
+        let query = self.db_palette_query(cx);
+        let current_db = self.active_tab_database();
+        let picked = self
+            .active_space_id()
+            .and_then(|id| self.space_runtime.get(&id))
+            .and_then(|rt| {
+                let filtered = filter_palette_databases(&rt.databases, &query);
+                let selected = resolve_db_palette_selection(
+                    &filtered,
+                    self.db_palette_selected,
+                    current_db.as_deref(),
+                    &query,
+                )?;
+                filtered
+                    .get(selected)
+                    .filter(|d| d.is_accessible)
+                    .map(|d| d.name.clone())
+            });
+        if let Some(db) = picked {
+            self.close_db_palette(cx);
+            self.new_tab_for_database(Some(db), window, cx);
+        }
     }
 
     fn new_tab_for_database(
@@ -4240,7 +4394,13 @@ impl Render for StudioView {
             || self.history_page.is_some()
             || self.managing_workspaces
             || self.managing_settings;
-        let key_ctx = if has_overlay {
+        let db_palette_active = self.db_palette_open
+            && self.active_mcp_approval.is_none()
+            && self.modal.is_none()
+            && self.save_review_modal.is_none();
+        let key_ctx = if db_palette_active {
+            "Studio StudioModal DbPalette"
+        } else if has_overlay {
             "Studio StudioModal"
         } else {
             "Studio"
@@ -4250,6 +4410,27 @@ impl Render for StudioView {
             .id("larik-studio-root")
             .track_focus(&self.focus_handle)
             .key_context(key_ctx)
+            .on_action(cx.listener(|this, _: &DbPaletteUp, _, cx| {
+                if this.db_palette_open {
+                    this.move_db_palette_selection(-1, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DbPaletteDown, _, cx| {
+                if this.db_palette_open {
+                    this.move_db_palette_selection(1, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DbPaletteConfirm, window, cx| {
+                if this.db_palette_open {
+                    this.confirm_db_palette_selection(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
                 let menu_open = !this.managing_settings
                     && !this.managing_workspaces
@@ -8109,17 +8290,14 @@ impl StudioView {
         let current_db = active_tab
             .and_then(|t| t.database.clone())
             .or_else(|| active_space.and_then(|s| s.active_database.clone()));
-        let query = self
-            .db_palette_input
-            .as_ref()
-            .map(|i| i.read(cx).value().trim().to_ascii_lowercase())
-            .unwrap_or_default();
-
-        let filtered: Vec<&DatabaseInfo> = space_rt
-            .databases
-            .iter()
-            .filter(|d| query.is_empty() || d.name.to_ascii_lowercase().contains(&query))
-            .collect();
+        let query = self.db_palette_query(cx);
+        let filtered = filter_palette_databases(&space_rt.databases, &query);
+        let selected_ix = resolve_db_palette_selection(
+            &filtered,
+            self.db_palette_selected,
+            current_db.as_deref(),
+            &query,
+        );
 
         div()
             .id("db-palette-backdrop")
@@ -8193,25 +8371,30 @@ impl StudioView {
                             .child("NEW TAB · CHOOSE DATABASE"),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .id("db-palette-list")
                             .flex_1()
                             .overflow_y_scroll()
+                            .track_scroll(&self.db_palette_scroll_handle)
                             .px_2()
                             .pb_2()
-                            .child(if filtered.is_empty() {
-                                div()
-                                    .px_3()
-                                    .py_4()
-                                    .text_xs()
-                                    .text_color(palette.text_muted)
-                                    .child("No matching databases.")
-                                    .into_any_element()
-                            } else {
-                                let mut items: Vec<AnyElement> = Vec::new();
-                                for db in filtered {
+                            .gap_0p5()
+                            .when(filtered.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .py_4()
+                                        .text_xs()
+                                        .text_color(palette.text_muted)
+                                        .child("No matching databases."),
+                                )
+                            })
+                            .when(!filtered.is_empty(), |el| {
+                                let mut items: Vec<AnyElement> = Vec::with_capacity(filtered.len());
+                                for (ix, db) in filtered.iter().enumerate() {
                                     let db_name = db.name.clone();
                                     let accessible = db.is_accessible;
+                                    let is_selected = accessible && selected_ix == Some(ix);
                                     let is_current = current_db
                                         .as_deref()
                                         .is_some_and(|c| c.eq_ignore_ascii_case(&db_name));
@@ -8226,9 +8409,12 @@ impl StudioView {
                                             .items_center()
                                             .justify_between()
                                             .gap_2()
+                                            .when(is_selected, |d| d.bg(palette.accent_soft))
                                             .when(accessible, |d| {
                                                 d.cursor_pointer()
-                                                    .hover(|s| s.bg(palette.subtle_hover))
+                                                    .when(!is_selected, |d| {
+                                                        d.hover(|s| s.bg(palette.subtle_hover))
+                                                    })
                                                     .on_click(cx.listener(
                                                         move |this, _, window, cx| {
                                                             this.close_db_palette(cx);
@@ -8257,7 +8443,7 @@ impl StudioView {
                                                     .child(
                                                         div()
                                                             .text_xs()
-                                                            .font_weight(if is_current {
+                                                            .font_weight(if is_current || is_selected {
                                                                 gpui_kit::FontWeight::SEMIBOLD
                                                             } else {
                                                                 gpui_kit::FontWeight::NORMAL
@@ -8293,7 +8479,7 @@ impl StudioView {
                                             .into_any_element(),
                                     );
                                 }
-                                v_flex().gap_0p5().children(items).into_any_element()
+                                el.children(items)
                             }),
                     ),
             )
@@ -8806,9 +8992,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use larik_data::{QueryColumn, QueryResult, TableKind, TableSchema};
+    use larik_data::{DatabaseInfo, QueryColumn, QueryResult, TableKind, TableSchema};
 
-    use super::{SpaceRuntime, TabRuntime, footer_space_window};
+    use super::{
+        SpaceRuntime, TabRuntime, filter_palette_databases, footer_space_window,
+        initial_db_palette_selection, resolve_db_palette_selection, step_db_palette_selection,
+    };
 
     fn grid_result(rows: usize) -> QueryResult {
         QueryResult {
@@ -8952,5 +9141,75 @@ mod tests {
         );
         assert!(rt.cached_schema(Some("OtherDB")).is_none());
         assert!(rt.cached_schema(None).is_none());
+    }
+
+    #[test]
+    fn db_palette_navigation_skips_inaccessible_databases_and_wraps() {
+        let dbs = vec![
+            DatabaseInfo::inaccessible("blocked_first"),
+            DatabaseInfo::accessible("alpha"),
+            DatabaseInfo::inaccessible("blocked_middle"),
+            DatabaseInfo::accessible("beta"),
+            DatabaseInfo::inaccessible("blocked_last"),
+        ];
+        let filtered = filter_palette_databases(&dbs, "");
+
+        assert_eq!(
+            initial_db_palette_selection(&filtered, Some("BETA"), ""),
+            Some(3)
+        );
+        assert_eq!(
+            initial_db_palette_selection(&filtered, Some("blocked_first"), ""),
+            Some(1)
+        );
+        assert_eq!(initial_db_palette_selection(&filtered, None, ""), Some(1));
+
+        assert_eq!(step_db_palette_selection(&filtered, Some(1), 1), Some(3));
+        assert_eq!(step_db_palette_selection(&filtered, Some(3), 1), Some(1));
+        assert_eq!(step_db_palette_selection(&filtered, Some(1), -1), Some(3));
+        assert_eq!(step_db_palette_selection(&filtered, Some(3), -1), Some(1));
+    }
+
+    #[test]
+    fn db_palette_selection_handles_filtering_and_all_inaccessible() {
+        let dbs = vec![
+            DatabaseInfo::accessible("analytics"),
+            DatabaseInfo::inaccessible("app_locked"),
+            DatabaseInfo::accessible("app_prod"),
+        ];
+
+        let app_filtered = filter_palette_databases(&dbs, "app");
+        assert_eq!(app_filtered.len(), 2);
+        assert_eq!(
+            initial_db_palette_selection(&app_filtered, Some("analytics"), "app"),
+            Some(1)
+        );
+        assert_eq!(
+            step_db_palette_selection(&app_filtered, Some(1), 1),
+            Some(1)
+        );
+        assert_eq!(
+            step_db_palette_selection(&app_filtered, Some(1), -1),
+            Some(1)
+        );
+
+        let locked_only = filter_palette_databases(&dbs, "locked");
+        assert_eq!(locked_only.len(), 1);
+        assert_eq!(
+            initial_db_palette_selection(&locked_only, None, "locked"),
+            None
+        );
+        assert_eq!(step_db_palette_selection(&locked_only, None, 1), None);
+        assert_eq!(step_db_palette_selection(&locked_only, None, -1), None);
+
+        let all = filter_palette_databases(&dbs, "");
+        assert_eq!(
+            resolve_db_palette_selection(&all, Some(1), Some("app_prod"), ""),
+            Some(2)
+        );
+        assert_eq!(
+            resolve_db_palette_selection(&all, Some(99), Some("analytics"), ""),
+            Some(0)
+        );
     }
 }
