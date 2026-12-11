@@ -3252,6 +3252,7 @@ impl StudioView {
             table_items.push(
                 h_flex()
                     .id(SharedString::from(format!("reference-table-{index}")))
+                    .flex_shrink_0()
                     .px_2()
                     .py_1p5()
                     .rounded(px(5.0))
@@ -3330,6 +3331,7 @@ impl StudioView {
                             "reference-column-{}",
                             name.to_ascii_lowercase()
                         )))
+                        .flex_shrink_0()
                         .px_2()
                         .py_1p5()
                         .rounded(px(5.0))
@@ -3396,6 +3398,7 @@ impl StudioView {
                     })
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .px_5()
                             .py_3p5()
                             .gap_3()
@@ -3442,6 +3445,7 @@ impl StudioView {
                             .gap_3()
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(11.5))
                                     .text_color(palette.text_secondary)
                                     .child(format!(
@@ -3450,6 +3454,7 @@ impl StudioView {
                             )
                             .child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .px_2p5()
                                     .py_1p5()
                                     .rounded(px(6.0))
@@ -3475,13 +3480,19 @@ impl StudioView {
                                     ),
                             )
                             .child(
-                                h_flex()
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_stretch()
                                     .flex_1()
                                     .min_h_0()
+                                    .w_full()
+                                    .overflow_hidden()
                                     .gap_2()
                                     .child(
                                         v_flex()
                                             .flex_1()
+                                            .h_full()
                                             .min_w_0()
                                             .min_h_0()
                                             .rounded(px(6.0))
@@ -3491,6 +3502,7 @@ impl StudioView {
                                             .overflow_hidden()
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .px_2p5()
                                                     .pt_2()
                                                     .pb_1()
@@ -3504,6 +3516,7 @@ impl StudioView {
                                                     .id("reference-editor-tables")
                                                     .flex_1()
                                                     .min_h_0()
+                                                    .w_full()
                                                     .overflow_y_scroll()
                                                     .track_scroll(&modal.table_scroll)
                                                     .p_1()
@@ -3524,6 +3537,7 @@ impl StudioView {
                                     .child(
                                         v_flex()
                                             .flex_1()
+                                            .h_full()
                                             .min_w_0()
                                             .min_h_0()
                                             .rounded(px(6.0))
@@ -3533,6 +3547,7 @@ impl StudioView {
                                             .overflow_hidden()
                                             .child(
                                                 div()
+                                                    .flex_shrink_0()
                                                     .px_2p5()
                                                     .pt_2()
                                                     .pb_1()
@@ -3546,6 +3561,7 @@ impl StudioView {
                                                     .id("reference-editor-columns")
                                                     .flex_1()
                                                     .min_h_0()
+                                                    .w_full()
                                                     .overflow_y_scroll()
                                                     .track_scroll(&modal.column_scroll)
                                                     .p_1()
@@ -3566,6 +3582,7 @@ impl StudioView {
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .h(px(18.0))
                                     .text_size(px(11.0))
                                     .text_color(if can_save {
@@ -3585,6 +3602,7 @@ impl StudioView {
                     )
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .px_5()
                             .py_3()
                             .gap_2()

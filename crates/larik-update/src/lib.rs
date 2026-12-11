@@ -406,18 +406,25 @@ pub fn can_self_update() -> bool {
     true
 }
 
-fn build_agent() -> ureq::Agent {
+fn build_agent_config() -> ureq::config::Config {
+    let tls_config = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
     ureq::Agent::config_builder()
         .user_agent(format!(
             "Larik-SQL-Studio/{} (+https://github.com/{REPOSITORY})",
             env!("CARGO_PKG_VERSION")
         ))
         .https_only(true)
+        .tls_config(tls_config)
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(20)))
         .timeout_per_read(Some(Duration::from_secs(60)))
         .build()
-        .into()
+}
+
+fn build_agent() -> ureq::Agent {
+    build_agent_config().into()
 }
 
 fn arch_slug() -> Option<&'static str> {
@@ -987,5 +994,14 @@ mod tests {
         assert!(!is_plain_file_name("../evil.zip"));
         assert!(!is_plain_file_name("dir/evil.zip"));
         assert!(!is_plain_file_name(""));
+    }
+
+    #[test]
+    fn agent_uses_platform_certificate_verifier() {
+        let config = build_agent_config();
+        assert!(matches!(
+            config.tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
     }
 }
