@@ -37,7 +37,7 @@ mongodb = "3"
 gpui-kit = { version = "0.10.0", features = ["tree-sitter-sql"] }
 lsp-types = "0.97"
 sha2 = "0.10"
-ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip", "win-system-proxy"] }
+ureq = { version = "3.5", default-features = false, features = ["rustls", "platform-verifier", "gzip", "win-system-proxy"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "time"] }
 larik-data = { path = "crates/larik-data" }
 larik-provider-demo = { path = "crates/larik-provider-demo" }
