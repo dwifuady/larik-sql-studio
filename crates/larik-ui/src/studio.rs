@@ -19,7 +19,7 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, TITLE_BAR_HEIGHT, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
@@ -32,6 +32,263 @@ use gpui_kit::{
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
 const FOOTER_MAX_WORKSPACES: usize = 3;
+const RAIL_PEEK_OPEN_DELAY_MS: u64 = 220;
+const RAIL_PEEK_CLOSE_DELAY_MS: u64 = 180;
+const RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS: u64 = 280;
+const RAIL_PEEK_OPEN_ANIM_MS: u64 = 160;
+const RAIL_PEEK_CLOSE_ANIM_MS: u64 = 120;
+const RAIL_PEEK_TRIGGER_WIDTH: f32 = 10.0;
+const RAIL_OVERLAY_INSET: f32 = 8.0;
+const RAIL_OVERLAY_RADIUS: f32 = 12.0;
+const RAIL_PEEK_OPEN_FROM_X: f32 = -20.0;
+const RAIL_PEEK_CLOSE_TO_X: f32 = -16.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum RailPeekPhase {
+    #[default]
+    Hidden,
+    Open,
+    Closing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RailPeekEffect {
+    None,
+    OpenNow,
+    ScheduleOpen(u64),
+    ScheduleClose(u64),
+}
+
+#[derive(Debug, Clone)]
+struct RailPeekState {
+    phase: RailPeekPhase,
+    pointer_over_trigger: bool,
+    pointer_over_rail: bool,
+    suppress_until: Option<Instant>,
+    open_timer_gen: u64,
+    open_timer_active: bool,
+    close_timer_gen: u64,
+    close_timer_active: bool,
+    anim_gen: u64,
+    anim_from_x: f32,
+    anim_from_opacity: f32,
+    last_x: f32,
+    last_opacity: f32,
+    was_held: bool,
+}
+
+impl Default for RailPeekState {
+    fn default() -> Self {
+        Self {
+            phase: RailPeekPhase::Hidden,
+            pointer_over_trigger: false,
+            pointer_over_rail: false,
+            suppress_until: None,
+            open_timer_gen: 0,
+            open_timer_active: false,
+            close_timer_gen: 0,
+            close_timer_active: false,
+            anim_gen: 0,
+            anim_from_x: RAIL_PEEK_OPEN_FROM_X,
+            anim_from_opacity: 0.0,
+            last_x: RAIL_PEEK_OPEN_FROM_X,
+            last_opacity: 0.0,
+            was_held: false,
+        }
+    }
+}
+
+impl RailPeekState {
+    fn is_visible(&self) -> bool {
+        self.phase != RailPeekPhase::Hidden
+    }
+
+    fn is_open(&self) -> bool {
+        self.phase == RailPeekPhase::Open
+    }
+
+    fn cancel_open_timer(&mut self) {
+        if self.open_timer_active {
+            self.open_timer_active = false;
+            self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
+        }
+    }
+
+    fn cancel_close_timer(&mut self) {
+        if self.close_timer_active {
+            self.close_timer_active = false;
+            self.close_timer_gen = self.close_timer_gen.wrapping_add(1);
+        }
+    }
+
+    fn reset_for_docked(&mut self) {
+        self.cancel_open_timer();
+        self.cancel_close_timer();
+        self.phase = RailPeekPhase::Hidden;
+        self.pointer_over_trigger = false;
+        self.pointer_over_rail = false;
+        self.suppress_until = None;
+        self.last_x = RAIL_PEEK_OPEN_FROM_X;
+        self.last_opacity = 0.0;
+        self.was_held = false;
+    }
+
+    fn on_rail_hidden(&mut self, now: Instant) {
+        self.reset_for_docked();
+        self.suppress_until = Some(now + Duration::from_millis(RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS));
+    }
+
+    fn is_suppressed(&self, now: Instant) -> bool {
+        self.suppress_until.is_some_and(|until| now < until)
+    }
+
+    fn on_trigger_enter(&mut self, can_peek: bool, now: Instant) -> RailPeekEffect {
+        self.pointer_over_trigger = true;
+        self.cancel_close_timer();
+        if !can_peek || self.phase == RailPeekPhase::Open {
+            return RailPeekEffect::None;
+        }
+        if self.phase == RailPeekPhase::Closing {
+            return RailPeekEffect::OpenNow;
+        }
+        if self.is_suppressed(now) {
+            return RailPeekEffect::None;
+        }
+        self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
+        self.open_timer_active = true;
+        RailPeekEffect::ScheduleOpen(self.open_timer_gen)
+    }
+
+    fn on_trigger_move(&mut self, can_peek: bool, now: Instant) -> RailPeekEffect {
+        self.pointer_over_trigger = true;
+        self.cancel_close_timer();
+        if !can_peek || self.phase == RailPeekPhase::Open || self.open_timer_active {
+            return RailPeekEffect::None;
+        }
+        if self.phase == RailPeekPhase::Closing {
+            return RailPeekEffect::OpenNow;
+        }
+        if self.is_suppressed(now) {
+            return RailPeekEffect::None;
+        }
+        self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
+        self.open_timer_active = true;
+        RailPeekEffect::ScheduleOpen(self.open_timer_gen)
+    }
+
+    fn on_trigger_exit(&mut self, held: bool) -> RailPeekEffect {
+        self.pointer_over_trigger = false;
+        self.cancel_open_timer();
+        self.schedule_close_if_outside(held)
+    }
+
+    fn on_rail_enter(&mut self, can_peek: bool) -> RailPeekEffect {
+        self.pointer_over_rail = true;
+        self.cancel_close_timer();
+        if self.phase == RailPeekPhase::Closing && can_peek {
+            return RailPeekEffect::OpenNow;
+        }
+        RailPeekEffect::None
+    }
+
+    fn on_rail_move(&mut self) {
+        if !self.pointer_over_rail {
+            self.pointer_over_rail = true;
+            self.cancel_close_timer();
+        }
+    }
+
+    fn on_rail_exit(&mut self, held: bool) -> RailPeekEffect {
+        self.pointer_over_rail = false;
+        self.schedule_close_if_outside(held)
+    }
+
+    fn schedule_close_if_outside(&mut self, held: bool) -> RailPeekEffect {
+        if self.phase != RailPeekPhase::Open
+            || self.pointer_over_rail
+            || self.pointer_over_trigger
+            || held
+        {
+            return RailPeekEffect::None;
+        }
+        self.close_timer_gen = self.close_timer_gen.wrapping_add(1);
+        self.close_timer_active = true;
+        RailPeekEffect::ScheduleClose(self.close_timer_gen)
+    }
+
+    fn on_open_timer_fired(&mut self, token: u64, can_peek: bool) -> bool {
+        if !self.open_timer_active || self.open_timer_gen != token {
+            return false;
+        }
+        self.open_timer_active = false;
+        self.pointer_over_trigger && can_peek && self.phase != RailPeekPhase::Open
+    }
+
+    fn on_close_timer_fired(&mut self, token: u64, held: bool) -> bool {
+        if !self.close_timer_active || self.close_timer_gen != token {
+            return false;
+        }
+        self.close_timer_active = false;
+        self.phase == RailPeekPhase::Open
+            && !self.pointer_over_rail
+            && !self.pointer_over_trigger
+            && !held
+    }
+
+    fn open(&mut self) -> bool {
+        self.cancel_open_timer();
+        self.cancel_close_timer();
+        let was_visible = self.phase != RailPeekPhase::Hidden;
+        self.anim_from_x = if was_visible {
+            self.last_x
+        } else {
+            RAIL_PEEK_OPEN_FROM_X
+        };
+        self.anim_from_opacity = if was_visible { self.last_opacity } else { 0.0 };
+        self.last_x = self.anim_from_x;
+        self.last_opacity = self.anim_from_opacity;
+        self.anim_gen = self.anim_gen.wrapping_add(1);
+        let changed = self.phase != RailPeekPhase::Open;
+        self.phase = RailPeekPhase::Open;
+        changed || was_visible
+    }
+
+    fn dismiss(&mut self, immediate: bool) -> bool {
+        self.cancel_open_timer();
+        self.cancel_close_timer();
+        match self.phase {
+            RailPeekPhase::Hidden => false,
+            RailPeekPhase::Closing => {
+                if immediate {
+                    self.finish_close();
+                    true
+                } else {
+                    false
+                }
+            }
+            RailPeekPhase::Open => {
+                if immediate {
+                    self.finish_close();
+                } else {
+                    self.anim_from_x = self.last_x;
+                    self.anim_from_opacity = self.last_opacity;
+                    self.anim_gen = self.anim_gen.wrapping_add(1);
+                    self.phase = RailPeekPhase::Closing;
+                }
+                true
+            }
+        }
+    }
+
+    fn finish_close(&mut self) {
+        self.phase = RailPeekPhase::Hidden;
+        self.pointer_over_trigger = false;
+        self.pointer_over_rail = false;
+        self.last_x = RAIL_PEEK_OPEN_FROM_X;
+        self.last_opacity = 0.0;
+        self.was_held = false;
+    }
+}
 
 fn footer_space_window(total: usize, offset: usize) -> (usize, usize) {
     if total <= FOOTER_MAX_WORKSPACES {
@@ -156,7 +413,7 @@ use crate::mcp_page::{AgentClientKind, PendingMcpApproval, render_mcp_approval_m
 use crate::motion::{
     DRAWER_ENTER_MS, SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_SWITCH_MS,
     animate_card_enter, animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
-    apply_animation_preference, is_animating, sample_oneshot,
+    apply_animation_preference, is_animating, sample_oneshot, sample_oneshot_ease_in,
 };
 use crate::notes_ui::{
     DeletedNoteUndo, NoteEditorPopupState, NoteEntry, NoteScope, anchor_line_range,
@@ -631,6 +888,7 @@ pub struct StudioView {
     tab_add_gen: u64,
     recent_tab_anim: Option<(String, u64)>,
     rail_toggle_gen: u64,
+    rail_peek: RailPeekState,
     workspace_return_gen: u64,
 }
 
@@ -875,6 +1133,7 @@ impl StudioView {
             tab_add_gen: 0,
             recent_tab_anim: None,
             rail_toggle_gen: 0,
+            rail_peek: RailPeekState::default(),
             workspace_return_gen: 0,
         };
 
@@ -1565,6 +1824,7 @@ impl StudioView {
     }
 
     fn open_manage_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_rail_peek(true, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
@@ -1597,6 +1857,7 @@ impl StudioView {
     }
 
     fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_rail_peek(true, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
@@ -2360,6 +2621,7 @@ impl StudioView {
     }
 
     fn open_db_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_rail_peek(true, cx);
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
         self.cancel_rename(cx);
@@ -2725,6 +2987,7 @@ impl StudioView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.rail_peek.cancel_close_timer();
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = Some(RailContextMenu {
@@ -2740,6 +3003,7 @@ impl StudioView {
         position: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
+        self.rail_peek.cancel_close_timer();
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = Some(RailContextMenu {
@@ -2751,6 +3015,7 @@ impl StudioView {
 
     fn close_rail_context_menu(&mut self, cx: &mut Context<Self>) {
         if self.rail_context_menu.take().is_some() {
+            self.schedule_rail_peek_close_if_outside(cx);
             cx.notify();
         }
     }
@@ -3441,6 +3706,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_rail_peek(false, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
@@ -3722,6 +3988,7 @@ impl StudioView {
             }
         }
         self._rename_sub = None;
+        self.schedule_rail_peek_close_if_outside(cx);
         cx.notify();
     }
 
@@ -3732,6 +3999,7 @@ impl StudioView {
         self.renaming_tab_id = None;
         self.rename_input = None;
         self._rename_sub = None;
+        self.schedule_rail_peek_close_if_outside(cx);
         cx.notify();
     }
 
@@ -3782,6 +4050,7 @@ impl StudioView {
             }
         }
         self._rename_group_sub = None;
+        self.schedule_rail_peek_close_if_outside(cx);
         cx.notify();
     }
 
@@ -3792,6 +4061,7 @@ impl StudioView {
         self.renaming_group_id = None;
         self.rename_group_input = None;
         self._rename_group_sub = None;
+        self.schedule_rail_peek_close_if_outside(cx);
         cx.notify();
     }
 
@@ -4170,13 +4440,140 @@ impl StudioView {
         (line, col)
     }
 
+    fn can_peek_rail(&self) -> bool {
+        !self.state.rail_open
+            && !self.state.spaces.is_empty()
+            && !self.managing_workspaces
+            && !self.managing_settings
+            && !self.db_palette_open
+            && self.modal.is_none()
+            && self.save_review_modal.is_none()
+            && self.reference_editor.is_none()
+            && self.active_mcp_approval.is_none()
+    }
+
+    fn is_rail_peek_held(&self, cx: &App) -> bool {
+        self.workspace_dropdown_open
+            || self.db_dropdown_open
+            || self.rail_context_menu.is_some()
+            || self.renaming_tab_id.is_some()
+            || self.renaming_group_id.is_some()
+            || cx.has_active_drag()
+    }
+
+    fn is_rail_peeking(&self) -> bool {
+        !self.state.rail_open && self.rail_peek.is_open()
+    }
+
+    fn apply_rail_peek_effect(&mut self, effect: RailPeekEffect, cx: &mut Context<Self>) {
+        match effect {
+            RailPeekEffect::None => {}
+            RailPeekEffect::OpenNow => self.open_rail_peek(cx),
+            RailPeekEffect::ScheduleOpen(token) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(RAIL_PEEK_OPEN_DELAY_MS))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        let can_peek = this.can_peek_rail();
+                        if this.rail_peek.on_open_timer_fired(token, can_peek) {
+                            this.open_rail_peek(cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+            RailPeekEffect::ScheduleClose(token) => {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(RAIL_PEEK_CLOSE_DELAY_MS))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        let held = this.is_rail_peek_held(cx);
+                        if this.rail_peek.on_close_timer_fired(token, held) {
+                            this.dismiss_rail_peek(false, cx);
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn open_rail_peek(&mut self, cx: &mut Context<Self>) {
+        if !self.can_peek_rail() {
+            return;
+        }
+        if self.rail_peek.open() {
+            cx.notify();
+        }
+    }
+
+    fn dismiss_rail_peek(&mut self, immediate: bool, cx: &mut Context<Self>) {
+        let immediate = immediate || !self.state.animations_enabled;
+        if self.rail_peek.dismiss(immediate) {
+            cx.notify();
+        }
+    }
+
+    fn schedule_rail_peek_close_if_outside(&mut self, cx: &mut Context<Self>) {
+        let held = self.is_rail_peek_held(cx);
+        let effect = self.rail_peek.schedule_close_if_outside(held);
+        self.apply_rail_peek_effect(effect, cx);
+    }
+
+    fn handle_rail_peek_trigger_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let effect = if hovered {
+            let can_peek = self.can_peek_rail();
+            self.rail_peek.on_trigger_enter(can_peek, Instant::now())
+        } else {
+            let held = self.is_rail_peek_held(cx);
+            self.rail_peek.on_trigger_exit(held)
+        };
+        self.apply_rail_peek_effect(effect, cx);
+    }
+
+    fn handle_rail_peek_trigger_move(&mut self, cx: &mut Context<Self>) {
+        let can_peek = self.can_peek_rail();
+        let effect = self.rail_peek.on_trigger_move(can_peek, Instant::now());
+        self.apply_rail_peek_effect(effect, cx);
+    }
+
+    fn handle_rail_peek_surface_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        let effect = if hovered {
+            let can_peek = self.can_peek_rail();
+            self.rail_peek.on_rail_enter(can_peek)
+        } else {
+            let held = self.is_rail_peek_held(cx);
+            self.rail_peek.on_rail_exit(held)
+        };
+        self.apply_rail_peek_effect(effect, cx);
+    }
+
+    fn handle_rail_peek_surface_move(&mut self, _cx: &mut Context<Self>) {
+        self.rail_peek.on_rail_move();
+    }
+
+    fn handle_rail_peek_outside_press(&mut self, cx: &mut Context<Self>) {
+        if self.rail_peek.is_open()
+            && !self.rail_peek.pointer_over_trigger
+            && !self.is_rail_peek_held(cx)
+        {
+            self.dismiss_rail_peek(false, cx);
+        }
+    }
+
     fn toggle_rail(&mut self, cx: &mut Context<Self>) {
         self.state.rail_open = !self.state.rail_open;
         if self.state.rail_open {
+            self.rail_peek.reset_for_docked();
             self.rail_toggle_gen = self.rail_toggle_gen.wrapping_add(1);
+        } else {
+            self.rail_peek.on_rail_hidden(Instant::now());
         }
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
+        self.rail_context_menu = None;
         self.persist(cx);
         cx.notify();
     }
@@ -4217,6 +4614,9 @@ impl StudioView {
 
     fn toggle_schema_pane(&mut self, cx: &mut Context<Self>) {
         self.state.schema_pane_open = !self.state.schema_pane_open;
+        if self.state.schema_pane_open {
+            self.dismiss_rail_peek(true, cx);
+        }
         self.rebuild_schema_rows();
         self.persist(cx);
         cx.notify();
@@ -4273,6 +4673,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_rail_peek(true, cx);
         self.close_db_palette(cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
@@ -4490,6 +4891,68 @@ impl Render for StudioView {
             }
         }
         let active_table_state = active_grid_table.map(|(_, table)| table);
+
+        if !self.can_peek_rail() && self.rail_peek.is_visible() {
+            self.rail_peek.dismiss(true);
+        }
+        if self.rail_peek.is_open() {
+            let held = self.is_rail_peek_held(cx);
+            if held {
+                self.rail_peek.cancel_close_timer();
+            } else if self.rail_peek.was_held {
+                self.schedule_rail_peek_close_if_outside(cx);
+            }
+            self.rail_peek.was_held = held;
+        }
+        let peek_render: Option<(f32, f32, bool)> = if !self.state.rail_open {
+            match self.rail_peek.phase {
+                RailPeekPhase::Hidden => None,
+                RailPeekPhase::Open => {
+                    let mv = sample_oneshot(
+                        "rail-peek-open",
+                        self.rail_peek.anim_gen,
+                        RAIL_PEEK_OPEN_ANIM_MS,
+                        window,
+                        cx,
+                    );
+                    let progress = if is_animating(mv.status) {
+                        mv.value
+                    } else {
+                        1.0
+                    };
+                    let x = self.rail_peek.anim_from_x * (1.0 - progress);
+                    let opacity = self.rail_peek.anim_from_opacity
+                        + (1.0 - self.rail_peek.anim_from_opacity) * progress;
+                    self.rail_peek.last_x = x;
+                    self.rail_peek.last_opacity = opacity;
+                    Some((x, opacity, true))
+                }
+                RailPeekPhase::Closing => {
+                    let mv = sample_oneshot_ease_in(
+                        "rail-peek-close",
+                        self.rail_peek.anim_gen,
+                        RAIL_PEEK_CLOSE_ANIM_MS,
+                        window,
+                        cx,
+                    );
+                    if !is_animating(mv.status) {
+                        self.rail_peek.finish_close();
+                        None
+                    } else {
+                        let progress = mv.value;
+                        let x = self.rail_peek.anim_from_x
+                            + (RAIL_PEEK_CLOSE_TO_X - self.rail_peek.anim_from_x) * progress;
+                        let opacity = self.rail_peek.anim_from_opacity * (1.0 - progress);
+                        self.rail_peek.last_x = x;
+                        self.rail_peek.last_opacity = opacity;
+                        Some((x, opacity, false))
+                    }
+                }
+            }
+        } else {
+            None
+        };
+
         let active_space = self.state.active_space();
         let active_tab = active_space.and_then(|s| s.active_tab());
         let default_space_rt = SpaceRuntime::default();
@@ -4717,6 +5180,7 @@ impl Render for StudioView {
                 } else if this.workspace_dropdown_open || this.db_dropdown_open {
                     this.workspace_dropdown_open = false;
                     this.db_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
                     cx.notify();
                 } else if let Some(page) = this.history_page.as_mut() {
                     if page.scope_menu_open
@@ -4774,6 +5238,7 @@ impl Render for StudioView {
                 el
                     .when(self.state.rail_open, |el| {
                         el.child(self.render_left_rail(
+                            None,
                             active_space,
                             active_tab,
                             space_rt,
@@ -4851,6 +5316,34 @@ impl Render for StudioView {
                                 ))
                             }),
                     )
+                    .when(!self.state.rail_open && !self.state.spaces.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .id("rail-peek-trigger")
+                                .absolute()
+                                .left_0()
+                                .top(TITLE_BAR_HEIGHT)
+                                .bottom_0()
+                                .w(px(RAIL_PEEK_TRIGGER_WIDTH))
+                                .on_hover(cx.listener(|this, &hovered, _, cx| {
+                                    this.handle_rail_peek_trigger_hover(hovered, cx);
+                                }))
+                                .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                    this.handle_rail_peek_trigger_move(cx);
+                                })),
+                        )
+                    })
+                    .when_some(peek_render, |el, overlay| {
+                        el.child(self.render_left_rail(
+                            Some(overlay),
+                            active_space,
+                            active_tab,
+                            space_rt,
+                            palette,
+                            window,
+                            cx,
+                        ))
+                    })
                     .when(self.workspace_dropdown_open, |el| {
                         el.child(self.render_workspace_flyout(
                             active_space,
@@ -4946,8 +5439,10 @@ impl StudioView {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_left_rail(
         &self,
+        overlay: Option<(f32, f32, bool)>,
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
@@ -5010,7 +5505,7 @@ impl StudioView {
         let can_page_left = footer_start > 0;
         let can_page_right = footer_end < rail_spaces.len();
 
-        let rail_anim = if self.rail_toggle_gen > 0 {
+        let rail_anim = if overlay.is_none() && self.rail_toggle_gen > 0 {
             let mv = sample_oneshot(
                 "rail-open",
                 self.rail_toggle_gen,
@@ -5035,17 +5530,52 @@ impl StudioView {
             None
         };
 
-        v_flex()
-            .w(px(252.0))
-            .h_full()
-            .flex_shrink_0()
-            .bg(transparent_black())
-            .border_r_1()
-            .border_color(palette.hairline)
-            .when_some(rail_anim, |el, delta| {
-                el.left(px(-14.0 * (1.0 - delta)))
-                    .opacity(0.2 + 0.8 * delta)
-            })
+        let container = match overlay {
+            Some((offset_x, opacity, is_open)) => {
+                let mut panel = v_flex()
+                    .id("rail-peek-overlay")
+                    .absolute()
+                    .top(TITLE_BAR_HEIGHT)
+                    .bottom(px(RAIL_OVERLAY_INSET))
+                    .left(px(RAIL_OVERLAY_INSET + offset_x))
+                    .w(px(252.0))
+                    .rounded(px(RAIL_OVERLAY_RADIUS))
+                    .overflow_hidden()
+                    .bg(palette.modal_bg)
+                    .border_1()
+                    .border_color(palette.card_border)
+                    .shadow_2xl()
+                    .opacity(opacity)
+                    .occlude()
+                    .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
+                    .on_hover(cx.listener(|this, &hovered, _, cx| {
+                        this.handle_rail_peek_surface_hover(hovered, cx);
+                    }))
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        this.handle_rail_peek_surface_move(cx);
+                    }));
+                if is_open {
+                    panel = panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.handle_rail_peek_outside_press(cx);
+                    }));
+                }
+                panel
+            }
+            None => v_flex()
+                .id("rail-docked")
+                .w(px(252.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(transparent_black())
+                .border_r_1()
+                .border_color(palette.hairline)
+                .when_some(rail_anim, |el, delta| {
+                    el.left(px(-14.0 * (1.0 - delta)))
+                        .opacity(0.2 + 0.8 * delta)
+                }),
+        };
+
+        container
             .child(
                 v_flex()
                     .px_1p5()
@@ -5066,6 +5596,11 @@ impl StudioView {
                                 this.workspace_dropdown_open = !this.workspace_dropdown_open;
                                 this.db_dropdown_open = false;
                                 this.rail_context_menu = None;
+                                if this.workspace_dropdown_open {
+                                    this.rail_peek.cancel_close_timer();
+                                } else {
+                                    this.schedule_rail_peek_close_if_outside(cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -5235,6 +5770,11 @@ impl StudioView {
                                         this.db_dropdown_open = !this.db_dropdown_open;
                                         this.workspace_dropdown_open = false;
                                         this.rail_context_menu = None;
+                                        if this.db_dropdown_open {
+                                            this.rail_peek.cancel_close_timer();
+                                        } else {
+                                            this.schedule_rail_peek_close_if_outside(cx);
+                                        }
                                         cx.notify();
                                     }))
                                     .child(
@@ -5893,6 +6433,18 @@ impl StudioView {
             palette.accent_soft
         };
 
+        let peeking = self.is_rail_peeking();
+        let card_top = if peeking {
+            44.0 + f32::from(TITLE_BAR_HEIGHT)
+        } else {
+            44.0
+        };
+        let card_left = if peeking {
+            8.0 + RAIL_OVERLAY_INSET
+        } else {
+            8.0
+        };
+
         div()
             .id("workspace-flyout-backdrop")
             .absolute()
@@ -5901,6 +6453,7 @@ impl StudioView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.workspace_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
                     cx.notify();
                 }),
             )
@@ -5908,8 +6461,8 @@ impl StudioView {
                 v_flex()
                     .id("workspace-flyout-card")
                     .absolute()
-                    .top(px(44.0))
-                    .left(px(8.0))
+                    .top(px(card_top))
+                    .left(px(card_left))
                     .w(px(286.0))
                     .p_3()
                     .rounded(px(10.0))
@@ -6194,7 +6747,7 @@ impl StudioView {
                             ),
                     ),
                 "workspace-flyout-enter",
-                44.0,
+                card_top,
                 -6.0,
             ))
     }
@@ -6211,6 +6764,18 @@ impl StudioView {
             .and_then(|t| t.database.as_deref())
             .or_else(|| active_space.and_then(|s| s.active_database.as_deref()));
 
+        let peeking = self.is_rail_peeking();
+        let card_top = if peeking {
+            108.0 + f32::from(TITLE_BAR_HEIGHT)
+        } else {
+            108.0
+        };
+        let card_left = if peeking {
+            8.0 + RAIL_OVERLAY_INSET
+        } else {
+            8.0
+        };
+
         div()
             .id("db-flyout-backdrop")
             .absolute()
@@ -6219,6 +6784,7 @@ impl StudioView {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
                     this.db_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
                     cx.notify();
                 }),
             )
@@ -6226,8 +6792,8 @@ impl StudioView {
                 v_flex()
                     .id("db-flyout-card")
                     .absolute()
-                    .top(px(108.0))
-                    .left(px(8.0))
+                    .top(px(card_top))
+                    .left(px(card_left))
                     .w(px(236.0))
                     .max_h(px(260.0))
                     .overflow_y_scroll()
@@ -6283,7 +6849,7 @@ impl StudioView {
                             })
                     })),
                 "db-flyout-enter",
-                108.0,
+                card_top,
                 -6.0,
             ))
     }
@@ -9330,7 +9896,8 @@ mod tests {
     use larik_data::{DatabaseInfo, QueryColumn, QueryResult, TableKind, TableSchema};
 
     use super::{
-        SpaceRuntime, TabRuntime, filter_palette_databases, footer_space_window,
+        RAIL_PEEK_OPEN_FROM_X, RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS, RailPeekEffect, RailPeekPhase,
+        RailPeekState, SpaceRuntime, TabRuntime, filter_palette_databases, footer_space_window,
         initial_db_palette_selection, resolve_db_palette_selection, step_db_palette_selection,
     };
 
@@ -9546,5 +10113,115 @@ mod tests {
             resolve_db_palette_selection(&all, Some(99), Some("analytics"), ""),
             Some(0)
         );
+    }
+
+    #[test]
+    fn rail_peek_hover_delay_cancels_on_brief_graze_and_opens_when_held() {
+        let now = std::time::Instant::now();
+        let mut peek = RailPeekState::default();
+
+        let RailPeekEffect::ScheduleOpen(first_gen) = peek.on_trigger_enter(true, now) else {
+            panic!("expected open timer to be scheduled");
+        };
+        assert_eq!(peek.on_trigger_move(true, now), RailPeekEffect::None);
+        assert_eq!(peek.on_trigger_exit(false), RailPeekEffect::None);
+        assert!(!peek.on_open_timer_fired(first_gen, true));
+        assert_eq!(peek.phase, RailPeekPhase::Hidden);
+
+        let RailPeekEffect::ScheduleOpen(second_gen) = peek.on_trigger_enter(true, now) else {
+            panic!("expected second open timer to be scheduled");
+        };
+        assert_ne!(first_gen, second_gen);
+        assert!(peek.on_open_timer_fired(second_gen, true));
+        assert!(peek.open());
+        assert_eq!(peek.phase, RailPeekPhase::Open);
+        assert_eq!(peek.anim_from_x, RAIL_PEEK_OPEN_FROM_X);
+        assert_eq!(peek.anim_from_opacity, 0.0);
+    }
+
+    #[test]
+    fn rail_peek_grace_exit_handoff_and_mid_fade_rescue() {
+        let now = std::time::Instant::now();
+        let mut peek = RailPeekState::default();
+        let RailPeekEffect::ScheduleOpen(open_gen) = peek.on_trigger_enter(true, now) else {
+            panic!("expected open timer");
+        };
+        assert!(peek.on_open_timer_fired(open_gen, true));
+        assert!(peek.open());
+        peek.last_x = 0.0;
+        peek.last_opacity = 1.0;
+
+        let RailPeekEffect::ScheduleClose(handoff_gen) = peek.on_trigger_exit(false) else {
+            panic!("expected close timer while crossing to rail");
+        };
+        assert_eq!(peek.on_rail_enter(true), RailPeekEffect::None);
+        assert!(!peek.on_close_timer_fired(handoff_gen, false));
+        assert_eq!(peek.phase, RailPeekPhase::Open);
+
+        let RailPeekEffect::ScheduleClose(exit_gen) = peek.on_rail_exit(false) else {
+            panic!("expected close timer after leaving rail");
+        };
+        assert!(peek.on_close_timer_fired(exit_gen, false));
+        assert!(peek.dismiss(false));
+        assert_eq!(peek.phase, RailPeekPhase::Closing);
+
+        peek.last_x = -8.0;
+        peek.last_opacity = 0.45;
+        assert_eq!(peek.on_rail_enter(true), RailPeekEffect::OpenNow);
+        assert!(peek.open());
+        assert_eq!(peek.phase, RailPeekPhase::Open);
+        assert_eq!(peek.anim_from_x, -8.0);
+        assert_eq!(peek.anim_from_opacity, 0.45);
+    }
+
+    #[test]
+    fn rail_peek_suppression_after_hide_blocks_immediate_repeek_until_elapsed() {
+        let t0 = std::time::Instant::now();
+        let mut peek = RailPeekState::default();
+        peek.on_rail_hidden(t0);
+
+        let during_cooldown = t0 + Duration::from_millis(RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS - 50);
+        assert_eq!(
+            peek.on_trigger_enter(true, during_cooldown),
+            RailPeekEffect::None
+        );
+        assert_eq!(
+            peek.on_trigger_move(true, during_cooldown),
+            RailPeekEffect::None
+        );
+
+        let after_cooldown = t0 + Duration::from_millis(RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS);
+        assert!(matches!(
+            peek.on_trigger_move(true, after_cooldown),
+            RailPeekEffect::ScheduleOpen(_)
+        ));
+    }
+
+    #[test]
+    fn rail_peek_hold_conditions_prevent_dismissal_until_released() {
+        let now = std::time::Instant::now();
+        let mut peek = RailPeekState::default();
+        let _ = peek.on_trigger_enter(true, now);
+        assert!(peek.open());
+        assert_eq!(peek.on_rail_enter(true), RailPeekEffect::None);
+        assert_eq!(peek.on_trigger_exit(true), RailPeekEffect::None);
+
+        assert_eq!(peek.on_rail_exit(true), RailPeekEffect::None);
+        assert_eq!(peek.schedule_close_if_outside(true), RailPeekEffect::None);
+
+        let RailPeekEffect::ScheduleClose(close_gen) = peek.schedule_close_if_outside(false) else {
+            panic!("expected close timer once hold releases");
+        };
+        assert!(!peek.on_close_timer_fired(close_gen, true));
+
+        let RailPeekEffect::ScheduleClose(close_gen2) = peek.schedule_close_if_outside(false)
+        else {
+            panic!("expected close timer after hold remains released");
+        };
+        assert!(peek.on_close_timer_fired(close_gen2, false));
+        assert!(peek.dismiss(true));
+        assert_eq!(peek.phase, RailPeekPhase::Hidden);
+        assert!(!peek.pointer_over_rail);
+        assert!(!peek.pointer_over_trigger);
     }
 }
