@@ -16,15 +16,17 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, FontStyle,
     FontWeight, HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ListHorizontalSizingBehavior, MouseButton, ParentElement as _, Pixels, Point, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription,
-    UniformListScrollHandle, Window, div, hsla, px, uniform_list,
+    ListHorizontalSizingBehavior, MouseButton, ParentElement as _, Pixels, Point, ScrollHandle,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Subscription, UniformListScrollHandle, Window, div, hsla, px, uniform_list,
 };
 use larik_core::session::ReferenceLookupOutcome;
+use larik_data::TableSchema;
 use larik_data::grid_actions::{
-    CellFormat, CellSyntaxToken, CellSyntaxTokenKind, RowEditPlan, SqlDialectKind,
-    build_reference_filters, format_cell_content, tokenize_cell_syntax_capped,
+    CellFormat, CellSyntaxToken, CellSyntaxTokenKind, ColumnOrigin, RowEditPlan, SqlDialectKind,
+    VirtualReference, build_reference_filters, format_cell_content, tokenize_cell_syntax_capped,
 };
+use uuid::Uuid;
 
 use crate::results_table::ResultTableDelegate;
 use crate::studio::StudioView;
@@ -88,6 +90,21 @@ pub(crate) struct SaveReviewModal {
     pub(crate) plan: RowEditPlan,
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
+}
+
+pub(crate) struct ReferenceEditorModal {
+    pub(crate) result_id: String,
+    pub(crate) space_id: String,
+    pub(crate) database: String,
+    pub(crate) source: ColumnOrigin,
+    pub(crate) tables: Arc<Vec<TableSchema>>,
+    pub(crate) search_input: Entity<InputState>,
+    pub(crate) selected_table: Option<usize>,
+    pub(crate) selected_column: Option<String>,
+    pub(crate) editing_existing: bool,
+    pub(crate) table_scroll: ScrollHandle,
+    pub(crate) column_scroll: ScrollHandle,
+    _search_sub: Subscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,7 +262,7 @@ impl StudioView {
     }
 
     pub(crate) fn ensure_table_schema_metadata(
-        &self,
+        &mut self,
         table: &Entity<TableState<ResultTableDelegate>>,
         cx: &mut gpui_kit::App,
     ) {
@@ -264,9 +281,16 @@ impl StudioView {
             .and_then(|s| s.active_tab())
             .map(|t| t.content.clone());
         let schema = Arc::clone(&space_rt.schema);
-        table.update(cx, |t, _| {
-            t.delegate_mut()
-                .ensure_schema_metadata(fallback_stmt.as_deref(), &schema);
+        let virtual_references = self.active_virtual_references();
+        let generation = self.virtual_reference_generation();
+        table.update(cx, |t, cx| {
+            t.delegate_mut().ensure_schema_metadata(
+                fallback_stmt.as_deref(),
+                &schema,
+                virtual_references.as_slice(),
+                generation,
+            );
+            t.refresh(cx);
         });
     }
 
@@ -391,6 +415,8 @@ impl StudioView {
                 self.save_review_modal = None;
                 cx.notify();
             }
+        } else if self.reference_editor.is_some() {
+            self.close_reference_editor(cx);
         } else if self.grid_context_menu.is_some() {
             self.grid_context_menu = None;
             cx.notify();
@@ -850,6 +876,239 @@ impl StudioView {
                 self.show_grid_toast(err, true, cx);
             }
         }
+    }
+
+    pub(crate) fn open_reference_editor(
+        &mut self,
+        result_id: String,
+        src_col: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_context_menu = None;
+        let Some(table) = self.result_tables.get(&result_id).cloned() else {
+            return;
+        };
+        self.ensure_table_schema_metadata(&table, cx);
+        let (origin, existing) = {
+            let delegate = table.read(cx).delegate();
+            (
+                delegate.column_origin(src_col).cloned(),
+                delegate.column_reference(src_col).cloned(),
+            )
+        };
+        let Some(origin) = origin else {
+            self.show_grid_toast(
+                "Set a custom reference from a column with a known source table.",
+                true,
+                cx,
+            );
+            return;
+        };
+        if existing.as_ref().is_some_and(|reference| !reference.is_virtual) {
+            self.show_grid_toast("This column already has a database foreign key.", true, cx);
+            return;
+        }
+        let Some(space_id) = self.active_space_id() else {
+            return;
+        };
+        let Some(database) = self.active_tab_database() else {
+            self.show_grid_toast(
+                "Pick a database before setting a custom reference.",
+                true,
+                cx,
+            );
+            return;
+        };
+        let Some(tables) = self
+            .space_runtime
+            .get(&space_id)
+            .map(|runtime| Arc::clone(&runtime.schema))
+        else {
+            return;
+        };
+        if tables.is_empty() {
+            self.show_grid_toast("The schema has not loaded yet.", true, cx);
+            return;
+        }
+
+        let mut selected_table = None;
+        let mut selected_column = None;
+        if let Some(existing) = existing.as_ref().filter(|reference| reference.is_virtual) {
+            let target_schema = existing.target_schema.as_deref().unwrap_or_default();
+            if let Some(index) = tables.iter().position(|candidate| {
+                candidate.name.eq_ignore_ascii_case(&existing.target_table)
+                    && candidate.schema.eq_ignore_ascii_case(target_schema)
+            }) {
+                selected_table = Some(index);
+                selected_column =
+                    reference_column_for(&tables[index], Some(&existing.target_column));
+            }
+        }
+
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find reference table"));
+        let subscription =
+            cx.subscribe_in(&input, window, |this, entity, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = entity.read(cx).value().to_string();
+                    this.reference_editor_filter_changed(&query);
+                    cx.notify();
+                }
+            });
+        input.update(cx, |state, cx| state.focus(window, cx));
+
+        self.reference_editor = Some(ReferenceEditorModal {
+            result_id,
+            space_id,
+            database,
+            source: origin,
+            tables,
+            search_input: input,
+            selected_table,
+            selected_column,
+            editing_existing: existing.as_ref().is_some_and(|reference| reference.is_virtual),
+            table_scroll: ScrollHandle::new(),
+            column_scroll: ScrollHandle::new(),
+            _search_sub: subscription,
+        });
+        cx.notify();
+    }
+
+    fn reference_editor_filter_changed(&mut self, query: &str) {
+        let Some(modal) = self.reference_editor.as_mut() else {
+            return;
+        };
+        let Some(index) = modal.selected_table else {
+            return;
+        };
+        if !reference_filter_indices(&modal.tables, query).contains(&index) {
+            modal.selected_table = None;
+            modal.selected_column = None;
+        }
+    }
+
+    pub(crate) fn select_reference_table(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(modal) = self.reference_editor.as_mut() else {
+            return;
+        };
+        if modal.selected_table == Some(index) {
+            return;
+        }
+        let Some(table) = modal.tables.get(index) else {
+            return;
+        };
+        modal.selected_table = Some(index);
+        modal.selected_column = reference_column_for(table, None);
+        modal.column_scroll = ScrollHandle::new();
+        cx.notify();
+    }
+
+    pub(crate) fn select_reference_column(&mut self, column: String, cx: &mut Context<Self>) {
+        if let Some(modal) = self.reference_editor.as_mut() {
+            modal.selected_column = Some(column);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn close_reference_editor(&mut self, cx: &mut Context<Self>) {
+        if self.reference_editor.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn save_reference_editor(&mut self, cx: &mut Context<Self>) {
+        let Some((space_id, database, result_id, reference, source_label, target_label)) = ({
+            let Some(modal) = self.reference_editor.as_ref() else {
+                return;
+            };
+            let Some(index) = modal.selected_table else {
+                return;
+            };
+            let Some(table) = modal.tables.get(index) else {
+                return;
+            };
+            let Some(column) = modal
+                .selected_column
+                .clone()
+                .filter(|column| table.columns.iter().any(|c| c.name.eq_ignore_ascii_case(column)))
+            else {
+                return;
+            };
+            let reference = VirtualReference {
+                id: Uuid::new_v4().to_string(),
+                source_schema: modal.source.schema.clone(),
+                source_table: modal.source.table.clone(),
+                source_column: modal.source.column.clone(),
+                target_schema: table.schema.clone(),
+                target_table: table.name.clone(),
+                target_column: column,
+            };
+            Some((
+                modal.space_id.clone(),
+                modal.database.clone(),
+                modal.result_id.clone(),
+                reference.clone(),
+                reference_source_label(&modal.source),
+                reference_target_label(&reference),
+            ))
+        }) else {
+            return;
+        };
+
+        if !self
+            .store
+            .save_virtual_reference(&space_id, &database, &reference)
+        {
+            self.show_grid_toast("Could not save the custom reference.", true, cx);
+            return;
+        }
+
+        self.reference_editor = None;
+        self.invalidate_virtual_references();
+        if let Some(table) = self.result_tables.get(&result_id).cloned() {
+            self.ensure_table_schema_metadata(&table, cx);
+        }
+        if self.preview_pane.is_some() {
+            self.refresh_grid_preview(true, cx);
+        }
+        self.show_grid_toast(
+            format!("Custom reference saved — {source_label} → {target_label}"),
+            false,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(crate) fn remove_custom_reference(
+        &mut self,
+        result_id: &str,
+        src_col: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_context_menu = None;
+        let Some(table) = self.result_tables.get(result_id).cloned() else {
+            return;
+        };
+        self.ensure_table_schema_metadata(&table, cx);
+        let reference = table.read(cx).delegate().column_reference(src_col).cloned();
+        let Some(reference) = reference.filter(|reference| reference.is_virtual) else {
+            return;
+        };
+        let Some(id) = reference.virtual_reference_id else {
+            return;
+        };
+        if !self.store.delete_virtual_reference(&id) {
+            self.show_grid_toast("Could not remove the custom reference.", true, cx);
+            return;
+        }
+
+        self.invalidate_virtual_references();
+        self.ensure_table_schema_metadata(&table, cx);
+        if self.preview_pane.is_some() {
+            self.refresh_grid_preview(true, cx);
+        }
+        self.show_grid_toast("Custom reference removed.", false, cx);
+        cx.notify();
     }
 
     pub(crate) fn confirm_save_edits(&mut self, cx: &mut Context<Self>) {
@@ -2159,7 +2418,20 @@ impl StudioView {
                                     .text_color(palette.text_muted)
                                     .truncate()
                                     .child(format!("({})", key_cols.join(", "))),
-                            ),
+                            )
+                            .when(reference.is_virtual, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(palette.accent_soft)
+                                        .text_size(px(10.0))
+                                        .text_color(palette.accent)
+                                        .child("Custom"),
+                                )
+                            }),
                     )
                     .when_some(
                         match &pane.ref_state {
@@ -2566,9 +2838,13 @@ impl StudioView {
             let sel_rows = d.selected_rows();
             let all_deleted = !sel_rows.is_empty() && sel_rows.iter().all(|&r| d.is_row_deleted(r));
             let has_pending = d.has_pending_changes();
-            let fk_target = focus_src_col
-                .and_then(|sc| d.column_reference(sc))
-                .map(|r| r.target_table.clone());
+            let reference = focus_src_col.and_then(|sc| d.column_reference(sc));
+            let fk_target = reference.map(|r| r.target_table.clone());
+            let has_source = focus_src_col
+                .and_then(|sc| d.column_origin(sc))
+                .is_some();
+            let is_custom_reference = reference.is_some_and(|r| r.is_virtual);
+            let can_set_reference = has_source && reference.is_none_or(|r| r.is_virtual);
             (
                 rows,
                 cols,
@@ -2578,6 +2854,9 @@ impl StudioView {
                 all_deleted,
                 has_pending,
                 fk_target,
+                can_set_reference,
+                is_custom_reference,
+                focus_src_col,
                 focus.0,
                 focus.1,
             )
@@ -2591,6 +2870,9 @@ impl StudioView {
             all_deleted,
             has_pending,
             fk_target,
+            can_set_reference,
+            is_custom_reference,
+            focus_src_col,
             focus_row,
             focus_vis_col,
         ) = info;
@@ -2747,6 +3029,48 @@ impl StudioView {
                 .into_any_element(),
             );
         }
+        if can_set_reference {
+            if let Some(source_col) = focus_src_col {
+                let result_id = menu.result_id.clone();
+                items.push(
+                    make_row(
+                        "grid-ctx-set-reference",
+                        IconName::Link,
+                        if is_custom_reference {
+                            "Edit custom reference".to_string()
+                        } else {
+                            "Set custom reference".to_string()
+                        },
+                        None,
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_reference_editor(result_id.clone(), source_col, window, cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
+        if is_custom_reference {
+            if let Some(source_col) = focus_src_col {
+                let result_id = menu.result_id.clone();
+                items.push(
+                    make_row(
+                        "grid-ctx-remove-reference",
+                        IconName::Link2Off,
+                        "Remove custom reference".to_string(),
+                        None,
+                        false,
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.remove_custom_reference(&result_id, source_col, cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+        }
 
         items.push(make_divider());
 
@@ -2899,6 +3223,399 @@ impl StudioView {
                         cx.stop_propagation();
                     })
                     .children(items),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_reference_editor_modal(
+        &self,
+        modal: &ReferenceEditorModal,
+        palette: StudioPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mono = cx.theme().mono_font_family.clone();
+        let query = modal.search_input.read(cx).value().to_string();
+        let filtered = reference_filter_indices(&modal.tables, &query);
+        let source_label = reference_source_label(&modal.source);
+        let title = if modal.editing_existing {
+            "Edit custom reference"
+        } else {
+            "Set custom reference"
+        };
+
+        let mut table_items: Vec<AnyElement> = Vec::with_capacity(filtered.len());
+        for index in filtered {
+            let table = &modal.tables[index];
+            let selected = modal.selected_table == Some(index);
+            let schema = table.schema.clone();
+            let name = table.name.clone();
+            table_items.push(
+                h_flex()
+                    .id(SharedString::from(format!("reference-table-{index}")))
+                    .px_2()
+                    .py_1p5()
+                    .rounded(px(5.0))
+                    .gap_1p5()
+                    .items_center()
+                    .when(selected, |el| el.bg(palette.accent_soft))
+                    .when(!selected, |el| {
+                        el.cursor_pointer()
+                            .hover(|style| style.bg(palette.subtle_hover))
+                    })
+                    .when(selected, |el| el.cursor_pointer())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_reference_table(index, cx);
+                    }))
+                    .when(!schema.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
+                                .text_color(palette.text_muted)
+                                .child(schema),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .font_weight(if selected {
+                                gpui_kit::FontWeight::SEMIBOLD
+                            } else {
+                                gpui_kit::FontWeight::NORMAL
+                            })
+                            .text_color(palette.text_primary)
+                            .truncate()
+                            .child(name),
+                    )
+                    .into_any_element(),
+            );
+        }
+
+        let selected_table = modal
+            .selected_table
+            .and_then(|index| modal.tables.get(index));
+        let selected_column = modal.selected_column.as_deref();
+        let summary = selected_table.and_then(|table| {
+            let column = selected_column?;
+            Some((
+                if table.schema.trim().is_empty() {
+                    format!("{}.{}", table.name, column)
+                } else {
+                    format!("{}.{}.{}", table.schema, table.name, column)
+                },
+                table,
+            ))
+        });
+        let can_save = summary.is_some();
+
+        let mut column_items: Vec<AnyElement> = Vec::new();
+        if let Some(table) = selected_table {
+            column_items.reserve(table.columns.len());
+            for column in &table.columns {
+                let name = column.name.clone();
+                let selected = modal
+                    .selected_column
+                    .as_deref()
+                    .is_some_and(|current| current.eq_ignore_ascii_case(&name));
+                let is_key = table
+                    .primary_key
+                    .iter()
+                    .any(|key| key.eq_ignore_ascii_case(&name));
+                let click_name = name.clone();
+                column_items.push(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "reference-column-{}",
+                            name.to_ascii_lowercase()
+                        )))
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(5.0))
+                        .gap_2()
+                        .items_center()
+                        .when(selected, |el| el.bg(palette.accent_soft))
+                        .when(!selected, |el| {
+                            el.cursor_pointer()
+                                .hover(|style| style.bg(palette.subtle_hover))
+                        })
+                        .when(selected, |el| el.cursor_pointer())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_reference_column(click_name.clone(), cx);
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .font_family(mono.clone())
+                                .text_size(px(12.0))
+                                .text_color(palette.text_primary)
+                                .truncate()
+                                .child(name),
+                        )
+                        .when(is_key, |el| {
+                            el.child(
+                                Icon::new(IconName::Key)
+                                    .size(px(10.5))
+                                    .text_color(palette.accent.opacity(0.85)),
+                            )
+                        })
+                        .into_any_element(),
+                );
+            }
+        }
+
+        div()
+            .id("reference-editor-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(hsla(0.0, 0.0, 0.0, 0.45))
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.close_reference_editor(cx);
+            }))
+            .child(
+                v_flex()
+                    .id("reference-editor-dialog")
+                    .w(px(700.0))
+                    .h(px(540.0))
+                    .max_w_full()
+                    .max_h_full()
+                    .rounded(px(10.0))
+                    .bg(palette.modal_bg)
+                    .border_1()
+                    .border_color(palette.card_border)
+                    .shadow_2xl()
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        h_flex()
+                            .px_5()
+                            .py_3p5()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .border_b_1()
+                            .border_color(palette.hairline_subtle)
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                            .text_color(palette.text_primary)
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(palette.text_muted)
+                                            .truncate()
+                                            .child(source_label.clone()),
+                                    ),
+                            )
+                            .child(
+                                Button::new("reference-editor-close")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::X)
+                                    .tooltip("Close (Esc)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_reference_editor(cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .px_5()
+                            .py_4()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(palette.text_secondary)
+                                    .child(format!(
+                                        "{source_label} → pick the table it looks up. Saved in Larik only, never on the server."
+                                    )),
+                            )
+                            .child(
+                                h_flex()
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded(px(6.0))
+                                    .bg(palette.subtle_fill)
+                                    .border_1()
+                                    .border_color(palette.hairline_subtle)
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::Search)
+                                            .size(px(14.0))
+                                            .text_color(palette.text_muted),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                Input::new(&modal.search_input)
+                                                    .small()
+                                                    .appearance(false),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .gap_2()
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .rounded(px(6.0))
+                                            .bg(palette.subtle_fill)
+                                            .border_1()
+                                            .border_color(palette.hairline_subtle)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .px_2p5()
+                                                    .pt_2()
+                                                    .pb_1()
+                                                    .text_size(px(10.0))
+                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                    .text_color(palette.text_muted)
+                                                    .child("TABLES"),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .id("reference-editor-tables")
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&modal.table_scroll)
+                                                    .p_1()
+                                                    .gap_0p5()
+                                                    .when(table_items.is_empty(), |el| {
+                                                        el.child(
+                                                            div()
+                                                                .px_2()
+                                                                .py_3()
+                                                                .text_xs()
+                                                                .text_color(palette.text_muted)
+                                                                .child("No matching tables."),
+                                                        )
+                                                    })
+                                                    .children(table_items),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .rounded(px(6.0))
+                                            .bg(palette.subtle_fill)
+                                            .border_1()
+                                            .border_color(palette.hairline_subtle)
+                                            .overflow_hidden()
+                                            .child(
+                                                div()
+                                                    .px_2p5()
+                                                    .pt_2()
+                                                    .pb_1()
+                                                    .text_size(px(10.0))
+                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                    .text_color(palette.text_muted)
+                                                    .child("KEY COLUMNS"),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .id("reference-editor-columns")
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&modal.column_scroll)
+                                                    .p_1()
+                                                    .gap_0p5()
+                                                    .when(selected_table.is_none(), |el| {
+                                                        el.child(
+                                                            div()
+                                                                .px_2()
+                                                                .py_3()
+                                                                .text_xs()
+                                                                .text_color(palette.text_muted)
+                                                                .child("Select a table first."),
+                                                        )
+                                                    })
+                                                    .children(column_items),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .h(px(18.0))
+                                    .text_size(px(11.0))
+                                    .text_color(if can_save {
+                                        palette.text_secondary
+                                    } else {
+                                        palette.text_muted
+                                    })
+                                    .truncate()
+                                    .child(summary.as_ref().map_or_else(
+                                        || {
+                                            "Select the table and key column this value points to."
+                                                .to_string()
+                                        },
+                                        |(label, _)| label.clone(),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .px_5()
+                            .py_3()
+                            .gap_2()
+                            .items_center()
+                            .justify_end()
+                            .border_t_1()
+                            .border_color(palette.hairline_subtle)
+                            .child(
+                                Button::new("reference-editor-cancel")
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_reference_editor(cx);
+                                    })),
+                            )
+                            .child({
+                                let save = Button::new("reference-editor-save")
+                                    .small()
+                                    .icon(IconName::Check)
+                                    .label("Save reference")
+                                    .disabled(!can_save);
+                                if can_save {
+                                    save.primary()
+                                } else {
+                                    save
+                                }
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.save_reference_editor(cx);
+                                }))
+                            }),
+                    ),
             )
             .into_any_element()
     }
@@ -3325,6 +4042,68 @@ fn build_preview_lines(
     }
 
     (lines, longest_line_ix)
+}
+
+fn reference_column_for(table: &TableSchema, preferred: Option<&str>) -> Option<String> {
+    if let Some(preferred) = preferred {
+        if let Some(column) = table
+            .columns
+            .iter()
+            .find(|column| column.name.eq_ignore_ascii_case(preferred))
+        {
+            return Some(column.name.clone());
+        }
+    }
+    table
+        .primary_key
+        .iter()
+        .find(|key| {
+            table
+                .columns
+                .iter()
+                .any(|column| column.name.eq_ignore_ascii_case(key))
+        })
+        .cloned()
+        .or_else(|| table.columns.first().map(|column| column.name.clone()))
+}
+
+fn reference_filter_indices(tables: &[TableSchema], query: &str) -> Vec<usize> {
+    let term = query.trim().to_ascii_lowercase();
+    if term.is_empty() {
+        return (0..tables.len()).collect();
+    }
+    tables
+        .iter()
+        .enumerate()
+        .filter(|(_, table)| {
+            let qualified = if table.schema.trim().is_empty() {
+                table.name.to_ascii_lowercase()
+            } else {
+                format!("{}.{}", table.schema, table.name).to_ascii_lowercase()
+            };
+            qualified.contains(&term)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn reference_source_label(source: &ColumnOrigin) -> String {
+    if source.schema.trim().is_empty() {
+        format!("{}.{}", source.table, source.column)
+    } else {
+        format!("{}.{}.{}", source.schema, source.table, source.column)
+    }
+}
+
+fn reference_target_label(reference: &VirtualReference) -> String {
+    if reference.target_schema.trim().is_empty() {
+        format!("{}.{}", reference.target_table, reference.target_column)
+    } else {
+        format!(
+            "{}.{}.{}",
+            reference.target_schema, reference.target_table, reference.target_column
+        )
+    }
 }
 
 #[cfg(test)]
