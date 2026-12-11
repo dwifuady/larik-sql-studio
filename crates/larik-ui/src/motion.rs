@@ -120,6 +120,31 @@ pub fn sample_oneshot(
     })
 }
 
+pub fn sample_oneshot_ease_in(
+    name: &'static str,
+    epoch: u64,
+    duration_ms: u64,
+    window: &mut Window,
+    cx: &mut App,
+) -> MotionValue<f32> {
+    thread_local! {
+        static EASE_IN_PROGRESS: Keyframes<f32> = Keyframes::try_new([
+            Keyframe::new(0.0, 0.0_f32).ease(Easing::CubicBezier {
+                x1: 0.55,
+                y1: 0.055,
+                x2: 0.675,
+                y2: 0.19,
+            }),
+            Keyframe::new(1.0, 1.0_f32),
+        ])
+        .expect("valid ease-in keyframes");
+    }
+    let id = ElementId::NamedInteger(name.into(), epoch);
+    EASE_IN_PROGRESS.with(|keyframes| {
+        animate_keyframes(id, keyframes, Timing::new(Duration::from_millis(duration_ms)), window, cx)
+    })
+}
+
 pub fn is_animating(status: MotionStatus) -> bool {
     matches!(status, MotionStatus::Delayed | MotionStatus::Running)
 }
