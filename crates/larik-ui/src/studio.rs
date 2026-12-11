@@ -133,6 +133,7 @@ use larik_core::{
     ArchivedTabState, SPACE_COLORS, SpaceState, StudioState, TabGroupState, TabState,
     ThemePreference, WindowMode, WindowPlacementState, now_rfc3339,
 };
+use larik_data::grid_actions::VirtualReference;
 use larik_data::sql_language::SqlLanguage;
 use larik_data::{
     ConnectionState, DatabaseInfo, EditorLanguage, ProviderCatalog, QueryExecutionOptions,
@@ -147,7 +148,7 @@ use crate::connection_dialog::{
 };
 use crate::grid_actions_ui::{
     ActiveCellEditor, GridContextMenu, GridPreviewState, GridStatusToast, PreviewMode,
-    SaveReviewModal,
+    ReferenceEditorModal, SaveReviewModal,
 };
 use crate::history_page::{HistoryPageState, HistorySegment, render_history_page};
 use crate::mcp_bridge::{McpBridgeCommand, start_mcp_pipe_server};
@@ -539,7 +540,7 @@ struct PendingPersist {
 pub struct StudioView {
     focus_handle: FocusHandle,
     pub(crate) catalog: ProviderCatalog,
-    store: Arc<StudioStore>,
+    pub(crate) store: Arc<StudioStore>,
     pending_persist: Arc<Mutex<Option<PendingPersist>>>,
     persist_in_flight: Arc<AtomicBool>,
     pub(crate) sessions: Arc<SessionManager>,
@@ -549,6 +550,8 @@ pub struct StudioView {
     pub(crate) tab_runtime: HashMap<String, TabRuntime>,
     pub(crate) result_tables: HashMap<String, Entity<TableState<ResultTableDelegate>>>,
     pub(crate) result_table_subs: HashMap<String, Subscription>,
+    virtual_reference_cache: HashMap<(String, String), Arc<Vec<VirtualReference>>>,
+    virtual_reference_generation: u64,
 
     editor_state: Entity<EditorState>,
     completion_snapshot: Arc<RwLock<CompletionSnapshot>>,
@@ -599,6 +602,7 @@ pub struct StudioView {
     pub(crate) grid_status_toast: Option<GridStatusToast>,
     pub(crate) cell_editor: Option<ActiveCellEditor>,
     pub(crate) save_review_modal: Option<SaveReviewModal>,
+    pub(crate) reference_editor: Option<ReferenceEditorModal>,
     pub(crate) preview_pane: Option<GridPreviewState>,
     pub(crate) preview_pane_width: f32,
 
@@ -799,6 +803,8 @@ impl StudioView {
             tab_runtime: HashMap::new(),
             result_tables: HashMap::new(),
             result_table_subs: HashMap::new(),
+            virtual_reference_cache: HashMap::new(),
+            virtual_reference_generation: 0,
             editor_state,
             completion_snapshot,
             pending_post_insert,
@@ -845,6 +851,7 @@ impl StudioView {
             grid_status_toast: None,
             cell_editor: None,
             save_review_modal: None,
+            reference_editor: None,
             preview_pane: None,
             preview_pane_width: 380.0,
             active_mcp_approval: None,
@@ -1068,6 +1075,13 @@ impl StudioView {
         {
             self.save_review_modal = None;
         }
+        if self
+            .reference_editor
+            .as_ref()
+            .is_some_and(|m| m.result_id == result_id)
+        {
+            self.reference_editor = None;
+        }
         if let Some(table) = self.result_tables.remove(result_id) {
             let stale = table.update(cx, |table, _| table.delegate_mut().detach_for_drop());
             Self::drop_in_background(stale, cx);
@@ -1123,6 +1137,32 @@ impl StudioView {
         self.state
             .active_space()
             .and_then(SpaceState::active_tab_database)
+    }
+
+    pub(crate) fn active_virtual_references(&mut self) -> Arc<Vec<VirtualReference>> {
+        let Some(space_id) = self.active_space_id() else {
+            return Arc::new(Vec::new());
+        };
+        let Some(database) = self.active_tab_database() else {
+            return Arc::new(Vec::new());
+        };
+        let key = (space_id.to_ascii_lowercase(), database.to_ascii_lowercase());
+        if let Some(references) = self.virtual_reference_cache.get(&key) {
+            return Arc::clone(references);
+        }
+        let references = Arc::new(self.store.load_virtual_references(&space_id, &database));
+        self.virtual_reference_cache
+            .insert(key, Arc::clone(&references));
+        references
+    }
+
+    pub(crate) fn invalidate_virtual_references(&mut self) {
+        self.virtual_reference_cache.clear();
+        self.virtual_reference_generation = self.virtual_reference_generation.wrapping_add(1);
+    }
+
+    pub(crate) fn virtual_reference_generation(&self) -> u64 {
+        self.virtual_reference_generation
     }
 
     fn sync_database_for_active_tab(&mut self, cx: &mut Context<Self>) {
@@ -4464,6 +4504,7 @@ impl Render for StudioView {
         let has_overlay = self.active_mcp_approval.is_some()
             || self.modal.is_some()
             || self.save_review_modal.is_some()
+            || self.reference_editor.is_some()
             || self.note_popover.is_some()
             || self.grid_context_menu.is_some()
             || self.cell_editor.is_some()
@@ -4654,6 +4695,8 @@ impl Render for StudioView {
                         this.save_review_modal = None;
                         cx.notify();
                     }
+                } else if this.reference_editor.is_some() {
+                    this.close_reference_editor(cx);
                 } else if this.note_popover.is_some() {
                     this.close_note_popover(true, Some(window), cx);
                 } else if this.grid_context_menu.is_some() {
@@ -4853,6 +4896,9 @@ impl Render for StudioView {
                     .map(|s| parse_hex_color(&s.color))
                     .unwrap_or(palette.accent);
                 el.child(self.render_save_review_modal(modal, space_color, palette, cx))
+            })
+            .when_some(self.reference_editor.as_ref(), |el, modal| {
+                el.child(self.render_reference_editor_modal(modal, palette, cx))
             })
             .when_some(self.modal.as_ref(), |el, modal| {
                 el.child(render_connection_modal(

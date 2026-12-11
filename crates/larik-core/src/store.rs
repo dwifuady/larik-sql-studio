@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use directories::BaseDirs;
+use larik_data::grid_actions::VirtualReference;
 use larik_data::{ConnectionProfile, ProviderCatalog};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -221,7 +222,28 @@ impl StudioStore {
             );
 
             CREATE INDEX IF NOT EXISTS idx_notes_tab ON notes(tab_id, anchor_start);
-            CREATE INDEX IF NOT EXISTS idx_notes_space ON notes(space_id);",
+            CREATE INDEX IF NOT EXISTS idx_notes_space ON notes(space_id);
+
+            CREATE TABLE IF NOT EXISTS virtual_references (
+                id            TEXT PRIMARY KEY,
+                space_id      TEXT NOT NULL,
+                database_name TEXT NOT NULL,
+                source_schema TEXT NOT NULL DEFAULT '',
+                source_table  TEXT NOT NULL,
+                source_column TEXT NOT NULL,
+                target_schema TEXT NOT NULL DEFAULT '',
+                target_table  TEXT NOT NULL,
+                target_column TEXT NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_virtual_references_source
+                ON virtual_references (
+                    space_id,
+                    database_name COLLATE NOCASE,
+                    source_schema COLLATE NOCASE,
+                    source_table COLLATE NOCASE,
+                    source_column COLLATE NOCASE
+                );",
         )?;
         Ok(())
     }
@@ -1057,6 +1079,100 @@ impl StudioStore {
         )?;
         Ok(())
     }
+
+    pub fn load_virtual_references(&self, space_id: &str, database: &str) -> Vec<VirtualReference> {
+        let Ok(conn) = self.connect() else {
+            return Vec::new();
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, source_schema, source_table, source_column,
+                    target_schema, target_table, target_column
+             FROM virtual_references
+             WHERE space_id = ?1 AND database_name = ?2 COLLATE NOCASE
+             ORDER BY source_table, source_column",
+        ) else {
+            return Vec::new();
+        };
+        let rows = stmt.query_map(params![space_id, database], |row| {
+            Ok(VirtualReference {
+                id: row.get(0)?,
+                source_schema: row.get(1)?,
+                source_table: row.get(2)?,
+                source_column: row.get(3)?,
+                target_schema: row.get(4)?,
+                target_table: row.get(5)?,
+                target_column: row.get(6)?,
+            })
+        });
+        match rows {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    pub fn save_virtual_reference(
+        &self,
+        space_id: &str,
+        database: &str,
+        reference: &VirtualReference,
+    ) -> bool {
+        let Ok(mut conn) = self.connect() else {
+            return false;
+        };
+        let Ok(tx) = conn.transaction() else {
+            return false;
+        };
+        let deleted = tx.execute(
+            "DELETE FROM virtual_references
+             WHERE space_id = ?1
+               AND database_name = ?2 COLLATE NOCASE
+               AND source_schema = ?3 COLLATE NOCASE
+               AND source_table = ?4 COLLATE NOCASE
+               AND source_column = ?5 COLLATE NOCASE",
+            params![
+                space_id,
+                database,
+                reference.source_schema,
+                reference.source_table,
+                reference.source_column
+            ],
+        );
+        if deleted.is_err() {
+            return false;
+        }
+        let inserted = tx.execute(
+            "INSERT INTO virtual_references
+                (id, space_id, database_name, source_schema, source_table, source_column,
+                 target_schema, target_table, target_column)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                reference.id,
+                space_id,
+                database,
+                reference.source_schema,
+                reference.source_table,
+                reference.source_column,
+                reference.target_schema,
+                reference.target_table,
+                reference.target_column
+            ],
+        );
+        if inserted.is_err() {
+            return false;
+        }
+        tx.commit().is_ok()
+    }
+
+    pub fn delete_virtual_reference(&self, id: &str) -> bool {
+        let Ok(conn) = self.connect() else {
+            return false;
+        };
+        conn.execute(
+            "DELETE FROM virtual_references WHERE id = ?1",
+            params![id],
+        )
+        .is_ok_and(|deleted| deleted > 0)
+    }
 }
 
 fn upsert_note(conn: &Connection, note: &NoteRecord) -> anyhow::Result<()> {
@@ -1612,6 +1728,62 @@ mod tests {
         assert!(store.get_notes_for_tab(&live_tab_id).unwrap().is_empty());
         store.delete_notes_for_tab(&archived_tab_id).unwrap();
         assert!(store.get_notes_for_tab(&archived_tab_id).unwrap().is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn virtual_references_are_scoped_and_replace_by_source_column() {
+        let dir = std::env::temp_dir().join(format!(
+            "larik_store_virtual_refs_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("test.db");
+        let store =
+            StudioStore::open_at_with_secrets(db, Arc::new(InMemorySecretBackend::new())).unwrap();
+
+        let reference = VirtualReference {
+            id: "vr-1".into(),
+            source_schema: "dbo".into(),
+            source_table: "orders".into(),
+            source_column: "customer_code".into(),
+            target_schema: "dbo".into(),
+            target_table: "customers".into(),
+            target_column: "code".into(),
+        };
+        assert!(store.save_virtual_reference("space-1", "SalesDB", &reference));
+        let other_db_reference = VirtualReference {
+            id: "vr-other-db".into(),
+            ..reference.clone()
+        };
+        assert!(store.save_virtual_reference(
+            "space-1",
+            "OtherDB",
+            &other_db_reference
+        ));
+
+        let loaded = store.load_virtual_references("space-1", "salesdb");
+        assert_eq!(loaded, vec![reference.clone()]);
+        assert_eq!(store.load_virtual_references("space-2", "SalesDB").len(), 0);
+
+        let replacement = VirtualReference {
+            id: "vr-2".into(),
+            source_schema: "DBO".into(),
+            source_table: "ORDERS".into(),
+            source_column: "CUSTOMER_CODE".into(),
+            target_schema: "dbo".into(),
+            target_table: "customers".into(),
+            target_column: "id".into(),
+        };
+        assert!(store.save_virtual_reference("space-1", "SalesDB", &replacement));
+        let loaded = store.load_virtual_references("space-1", "SalesDB");
+        assert_eq!(loaded, vec![replacement]);
+        assert_eq!(store.load_virtual_references("space-1", "OtherDB").len(), 1);
+
+        assert!(store.delete_virtual_reference("vr-2"));
+        assert!(!store.delete_virtual_reference("vr-2"));
+        assert!(store.load_virtual_references("space-1", "SalesDB").is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

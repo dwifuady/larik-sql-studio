@@ -1438,6 +1438,17 @@ pub struct KeyColumnPair {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VirtualReference {
+    pub id: String,
+    pub source_schema: String,
+    pub source_table: String,
+    pub source_column: String,
+    pub target_schema: String,
+    pub target_table: String,
+    pub target_column: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnReference {
     pub constraint: String,
     pub source_schema: String,
@@ -1447,6 +1458,8 @@ pub struct ColumnReference {
     pub target_table: String,
     pub target_column: String,
     pub columns: Vec<KeyColumnPair>,
+    pub is_virtual: bool,
+    pub virtual_reference_id: Option<String>,
 }
 
 impl ColumnReference {
@@ -1468,6 +1481,7 @@ pub struct ReferenceFilter {
 pub fn resolve_column_references(
     origins: &HashMap<usize, ColumnOrigin>,
     tables: &[TableSchema],
+    virtual_references: &[VirtualReference],
 ) -> HashMap<usize, ColumnReference> {
     let mut out = HashMap::new();
     for (&res_col_ix, origin) in origins {
@@ -1496,6 +1510,27 @@ pub fn resolve_column_references(
         matching.sort_by_key(|(name, fks)| (fks.len(), name.clone()));
 
         let Some((constraint, fks)) = matching.into_iter().next() else {
+            if let Some(custom) = find_virtual_reference(origin, virtual_references) {
+                out.insert(
+                    res_col_ix,
+                    ColumnReference {
+                        constraint: "Custom reference".to_string(),
+                        source_schema: table.schema.clone(),
+                        source_table: table.name.clone(),
+                        source_column: origin.column.clone(),
+                        target_schema: (!custom.target_schema.is_empty())
+                            .then(|| custom.target_schema.clone()),
+                        target_table: custom.target_table.clone(),
+                        target_column: custom.target_column.clone(),
+                        columns: vec![KeyColumnPair {
+                            source_column: origin.column.clone(),
+                            target_column: custom.target_column.clone(),
+                        }],
+                        is_virtual: true,
+                        virtual_reference_id: Some(custom.id.clone()),
+                    },
+                );
+            }
             continue;
         };
         let primary_fk = fks
@@ -1523,10 +1558,23 @@ pub fn resolve_column_references(
                 target_table: primary_fk.referenced_table.clone(),
                 target_column: primary_fk.referenced_column.clone(),
                 columns: pairs,
+                is_virtual: false,
+                virtual_reference_id: None,
             },
         );
     }
     out
+}
+
+fn find_virtual_reference<'a>(
+    origin: &ColumnOrigin,
+    virtual_references: &'a [VirtualReference],
+) -> Option<&'a VirtualReference> {
+    virtual_references.iter().find(|reference| {
+        reference.source_schema.eq_ignore_ascii_case(&origin.schema)
+            && reference.source_table.eq_ignore_ascii_case(&origin.table)
+            && reference.source_column.eq_ignore_ascii_case(&origin.column)
+    })
 }
 
 pub fn build_reference_filters(
@@ -2458,7 +2506,7 @@ mod tests {
             stmt,
         );
         let origins = resolve_column_origins(Some(stmt), &res, &tables);
-        let refs = resolve_column_references(&origins, &tables);
+        let refs = resolve_column_references(&origins, &tables, &[]);
         let fk = refs.get(&1).expect("customer_id should resolve FK");
         assert_eq!(fk.target_table, "customers");
         assert_eq!(fk.target_column, "id");
@@ -2480,6 +2528,47 @@ mod tests {
             filtered_plan.sql,
             "SELECT TOP (25) * FROM [dbo].[customers] WHERE [id] = 3"
         );
+    }
+
+    #[test]
+    fn custom_reference_fills_missing_fk_but_loses_to_a_real_one() {
+        let tables = sample_tables();
+        let stmt = "SELECT id, customer_id, status FROM dbo.orders";
+        let res = make_result(
+            &[("id", "int"), ("customer_id", "int"), ("status", "varchar")],
+            vec![vec![Some("10"), Some("3"), Some("paid")]],
+            stmt,
+        );
+        let origins = resolve_column_origins(Some(stmt), &res, &tables);
+
+        let custom = VirtualReference {
+            id: "vr-1".into(),
+            source_schema: "dbo".into(),
+            source_table: "orders".into(),
+            source_column: "status".into(),
+            target_schema: "dbo".into(),
+            target_table: "order_status".into(),
+            target_column: "code".into(),
+        };
+        let refs = resolve_column_references(&origins, &tables, &[custom.clone()]);
+        let resolved = refs.get(&2).expect("status should resolve its custom reference");
+        assert!(resolved.is_virtual);
+        assert_eq!(resolved.virtual_reference_id.as_deref(), Some("vr-1"));
+        assert_eq!(resolved.target_table, "order_status");
+        assert_eq!(resolved.target_column, "code");
+        assert_eq!(resolved.columns.len(), 1);
+
+        let competing = VirtualReference {
+            source_column: "customer_id".into(),
+            target_table: "shadow_customers".into(),
+            target_column: "shadow_id".into(),
+            ..custom
+        };
+        let refs = resolve_column_references(&origins, &tables, &[competing]);
+        let fk = refs.get(&1).expect("customer_id should resolve FK");
+        assert!(!fk.is_virtual);
+        assert_eq!(fk.target_table, "customers");
+        assert!(fk.virtual_reference_id.is_none());
     }
 
     #[test]

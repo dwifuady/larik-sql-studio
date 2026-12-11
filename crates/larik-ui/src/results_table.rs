@@ -10,9 +10,9 @@ use gpui_kit::{
     App, Context, IntoElement, ParentElement, SharedString, Styled, TextAlign, Window, div, px,
 };
 use larik_data::grid_actions::{
-    ColumnReference, RowEditPlan, RowEditResolution, SqlDialectKind, build_dml_plan,
-    format_in_clause, format_tsv_selection, format_values_clause, resolve_column_origins,
-    resolve_column_references, resolve_row_edit,
+    ColumnOrigin, ColumnReference, RowEditPlan, RowEditResolution, SqlDialectKind,
+    VirtualReference, build_dml_plan, format_in_clause, format_tsv_selection,
+    format_values_clause, resolve_column_origins, resolve_column_references, resolve_row_edit,
 };
 use larik_data::{QueryResult, TableSchema};
 
@@ -85,8 +85,9 @@ pub struct ResultTableDelegate {
     row_number_cache: HashMap<usize, SharedString>,
     selection: Option<GridSelection>,
     edit_resolution: RowEditResolution,
+    col_origins: HashMap<usize, ColumnOrigin>,
     col_references: HashMap<usize, ColumnReference>,
-    metadata_schema_key: Option<(usize, usize)>,
+    metadata_schema_key: Option<(usize, usize, usize, usize, u64)>,
     staged_edits: HashMap<(usize, usize), Option<String>>,
     deleted_rows: HashSet<usize>,
     undo_stack: Vec<PendingEditAction>,
@@ -151,6 +152,7 @@ impl ResultTableDelegate {
             row_number_cache: HashMap::new(),
             selection: None,
             edit_resolution: RowEditResolution::default(),
+            col_origins: HashMap::new(),
             col_references: HashMap::new(),
             metadata_schema_key: None,
             staged_edits: HashMap::new(),
@@ -220,6 +222,7 @@ impl ResultTableDelegate {
         self.col_order.clear();
         self.selection = None;
         self.edit_resolution = RowEditResolution::default();
+        self.col_origins.clear();
         self.col_references.clear();
         self.metadata_schema_key = None;
         self.staged_edits.clear();
@@ -248,6 +251,7 @@ impl ResultTableDelegate {
         self.row_number_cache.clear();
         self.selection = None;
         self.edit_resolution = RowEditResolution::default();
+        self.col_origins.clear();
         self.col_references.clear();
         self.metadata_schema_key = None;
         self.staged_edits.clear();
@@ -315,11 +319,19 @@ impl ResultTableDelegate {
         &mut self,
         fallback_statement: Option<&str>,
         tables: &Arc<Vec<TableSchema>>,
+        virtual_references: &[VirtualReference],
+        virtual_reference_generation: u64,
     ) {
         if tables.is_empty() {
             return;
         }
-        let key = (Arc::as_ptr(tables) as usize, tables.len());
+        let key = (
+            Arc::as_ptr(tables) as usize,
+            tables.len(),
+            virtual_references.as_ptr() as usize,
+            virtual_references.len(),
+            virtual_reference_generation,
+        );
         if self.metadata_schema_key == Some(key) {
             return;
         }
@@ -333,12 +345,17 @@ impl ResultTableDelegate {
             .or(fallback_statement);
         let origins = resolve_column_origins(stmt, res, tables);
         self.edit_resolution = resolve_row_edit(stmt, res, tables, &origins);
-        self.col_references = resolve_column_references(&origins, tables);
+        self.col_references = resolve_column_references(&origins, tables, virtual_references);
+        self.col_origins = origins;
         self.metadata_schema_key = Some(key);
     }
 
     pub fn edit_resolution(&self) -> &RowEditResolution {
         &self.edit_resolution
+    }
+
+    pub fn column_origin(&self, src_col: usize) -> Option<&ColumnOrigin> {
+        self.col_origins.get(&src_col)
     }
 
     pub fn column_reference(&self, src_col: usize) -> Option<&ColumnReference> {
