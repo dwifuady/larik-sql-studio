@@ -1080,7 +1080,6 @@ impl StudioStore {
         Ok(())
     }
 
-    /// User-defined references for one workspace + database, oldest first.
     pub fn load_virtual_references(&self, space_id: &str, database: &str) -> Vec<VirtualReference> {
         let Ok(conn) = self.connect() else {
             return Vec::new();
@@ -1111,7 +1110,6 @@ impl StudioStore {
         }
     }
 
-    /// Saves a reference, replacing any existing one for the same source column.
     pub fn save_virtual_reference(
         &self,
         space_id: &str,

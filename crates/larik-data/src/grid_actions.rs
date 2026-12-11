@@ -1437,8 +1437,6 @@ pub struct KeyColumnPair {
     pub target_column: String,
 }
 
-/// A user-defined reference stored in Larik instead of the database. It fills in for a missing
-/// foreign key without ever changing the server schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualReference {
     pub id: String,
@@ -1460,9 +1458,7 @@ pub struct ColumnReference {
     pub target_table: String,
     pub target_column: String,
     pub columns: Vec<KeyColumnPair>,
-    /// True when this comes from a user-defined reference rather than the database.
     pub is_virtual: bool,
-    /// The backing user-defined reference id, so the UI can edit or remove it.
     pub virtual_reference_id: Option<String>,
 }
 
@@ -2562,7 +2558,6 @@ mod tests {
         assert_eq!(resolved.target_column, "code");
         assert_eq!(resolved.columns.len(), 1);
 
-        // A database FK always wins over a custom reference for the same source column.
         let competing = VirtualReference {
             source_column: "customer_id".into(),
             target_table: "shadow_customers".into(),
