@@ -7,7 +7,6 @@ use larik_core::ThemePreference;
 
 #[derive(Debug, Clone, Copy)]
 pub struct StudioPalette {
-    pub window_bg: Hsla,
     pub card_bg: Hsla,
     pub card_border: Hsla,
     pub panel_bg: Hsla,
@@ -32,6 +31,119 @@ pub struct StudioPalette {
     pub danger: Hsla,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ArcSpaceTheme {
+    pub is_dark: bool,
+    pub frame_bg: Hsla,
+    pub frame_bg_solid: Hsla,
+    pub url_bar_bg: Hsla,
+    pub url_bar_hover: Hsla,
+    pub url_bar_border: Hsla,
+    pub tab_active_bg: Hsla,
+    pub tab_active_border: Hsla,
+    pub tab_hover_bg: Hsla,
+    pub chrome_divider: Hsla,
+    pub chrome_text: Hsla,
+    pub chrome_text_secondary: Hsla,
+    pub chrome_text_muted: Hsla,
+    pub canvas_bg: Hsla,
+    pub canvas_surface: Hsla,
+    pub canvas_border: Hsla,
+    pub dock_active_bg: Hsla,
+    pub dock_hover_bg: Hsla,
+    pub space_accent: Hsla,
+    pub space_accent_soft: Hsla,
+    pub palette_bg: Hsla,
+    pub palette_surface: Hsla,
+    pub palette_border: Hsla,
+    pub palette_selected_bg: Hsla,
+    pub palette_kbd_bg: Hsla,
+}
+
+impl ArcSpaceTheme {
+    pub fn for_window(space_hex: &str, mode: ThemePreference, window: &Window) -> Self {
+        let os_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let is_dark = StudioPalette::resolve_is_dark(mode, Some(window));
+        Self::build(space_hex, is_dark, os_dark == is_dark)
+    }
+
+    pub fn build(space_hex: &str, is_dark: bool, native_mica_matches: bool) -> Self {
+        let base = parse_hex_color(space_hex);
+        let h = base.h;
+        let base_s = base.s;
+
+        if is_dark {
+            let s_chrome = (base_s * 0.42).clamp(0.18, 0.36);
+            let s_recessed = (base_s * 0.32).clamp(0.10, 0.26);
+            let s_pill = (base_s * 0.22).clamp(0.08, 0.20);
+            let s_accent = base_s.clamp(0.45, 0.85);
+            let frame_alpha = if native_mica_matches { 0.86 } else { 0.98 };
+            Self {
+                is_dark: true,
+                frame_bg: hsla(h, s_chrome, 0.145, frame_alpha),
+                frame_bg_solid: hsla(h, s_chrome, 0.145, 1.0),
+                url_bar_bg: hsla(h, s_recessed, 0.085, 0.56),
+                url_bar_hover: hsla(h, s_recessed, 0.10, 0.72),
+                url_bar_border: hsla(0.0, 0.0, 1.0, 0.085),
+                tab_active_bg: hsla(h, s_pill, 0.90, 0.165),
+                tab_active_border: hsla(0.0, 0.0, 1.0, 0.11),
+                tab_hover_bg: hsla(0.0, 0.0, 1.0, 0.075),
+                chrome_divider: hsla(0.0, 0.0, 1.0, 0.10),
+                chrome_text: hsla(h, 0.14, 0.96, 0.97),
+                chrome_text_secondary: hsla(h, 0.12, 0.90, 0.74),
+                chrome_text_muted: hsla(h, 0.10, 0.84, 0.52),
+                canvas_bg: hsla(h, 0.08, 0.105, 1.0),
+                canvas_surface: hsla(h, 0.07, 0.132, 1.0),
+                canvas_border: hsla(0.0, 0.0, 1.0, 0.095),
+                dock_active_bg: hsla(0.0, 0.0, 1.0, 0.16),
+                dock_hover_bg: hsla(0.0, 0.0, 1.0, 0.08),
+                space_accent: hsla(h, s_accent, 0.66, 1.0),
+                space_accent_soft: hsla(h, s_accent, 0.56, 0.18),
+                palette_bg: hsla(h, (base_s * 0.18).clamp(0.06, 0.14), 0.135, 0.985),
+                palette_surface: hsla(0.0, 0.0, 1.0, 0.055),
+                palette_border: hsla(0.0, 0.0, 1.0, 0.13),
+                palette_selected_bg: hsla(h, (base_s * 0.50).clamp(0.28, 0.55), 0.52, 0.24),
+                palette_kbd_bg: hsla(0.0, 0.0, 1.0, 0.09),
+            }
+        } else {
+            let s_chrome = (base_s * 0.50).clamp(0.24, 0.48);
+            let s_recessed = (base_s * 0.30).clamp(0.08, 0.24);
+            let s_accent = base_s.clamp(0.50, 0.85);
+            let frame_alpha = if native_mica_matches { 0.90 } else { 0.99 };
+            Self {
+                is_dark: false,
+                frame_bg: hsla(h, s_chrome, 0.895, frame_alpha),
+                frame_bg_solid: hsla(h, s_chrome, 0.895, 1.0),
+                url_bar_bg: hsla(h, s_recessed, 0.22, 0.075),
+                url_bar_hover: hsla(h, s_recessed, 0.22, 0.115),
+                url_bar_border: hsla(0.0, 0.0, 0.0, 0.07),
+                tab_active_bg: hsla(0.0, 0.0, 1.0, 0.93),
+                tab_active_border: hsla(0.0, 0.0, 0.0, 0.06),
+                tab_hover_bg: hsla(0.0, 0.0, 0.0, 0.055),
+                chrome_divider: hsla(0.0, 0.0, 0.0, 0.095),
+                chrome_text: hsla(h, 0.22, 0.13, 0.95),
+                chrome_text_secondary: hsla(h, 0.18, 0.20, 0.74),
+                chrome_text_muted: hsla(h, 0.14, 0.26, 0.54),
+                canvas_bg: rgb(0xFFFFFF).into(),
+                canvas_surface: rgb(0xF7F8FA).into(),
+                canvas_border: hsla(0.0, 0.0, 0.0, 0.095),
+                dock_active_bg: hsla(0.0, 0.0, 1.0, 0.88),
+                dock_hover_bg: hsla(0.0, 0.0, 0.0, 0.06),
+                space_accent: hsla(h, s_accent, 0.40, 1.0),
+                space_accent_soft: hsla(h, s_accent, 0.44, 0.13),
+                palette_bg: hsla(h, 0.12, 0.985, 0.99),
+                palette_surface: hsla(0.0, 0.0, 0.0, 0.04),
+                palette_border: hsla(0.0, 0.0, 0.0, 0.11),
+                palette_selected_bg: hsla(h, (base_s * 0.55).clamp(0.32, 0.60), 0.50, 0.14),
+                palette_kbd_bg: hsla(0.0, 0.0, 0.0, 0.06),
+            }
+        }
+    }
+}
+
 impl StudioPalette {
     pub fn resolve_is_dark(mode: ThemePreference, window: Option<&Window>) -> bool {
         match mode {
@@ -51,7 +163,7 @@ impl StudioPalette {
             ThemePreference::Light => ThemePreference::Light,
             ThemePreference::Dark | ThemePreference::System => ThemePreference::Dark,
         };
-        Self::build(resolved, true)
+        Self::build(resolved)
     }
 
     pub fn for_window(mode: ThemePreference, window: &Window) -> Self {
@@ -69,18 +181,12 @@ impl StudioPalette {
             }
             other => other,
         };
-        let app_dark = matches!(effective, ThemePreference::Dark);
-        Self::build(effective, os_dark == app_dark)
+        Self::build(effective)
     }
 
-    fn build(mode: ThemePreference, native_mica_matches: bool) -> Self {
+    fn build(mode: ThemePreference) -> Self {
         match mode {
             ThemePreference::Dark | ThemePreference::System => Self {
-                window_bg: if native_mica_matches {
-                    transparent_black()
-                } else {
-                    hsla(0.0, 0.0, 0.125, 0.96)
-                },
                 card_bg: hsla(0.0, 0.0, 1.0, 0.052),
                 card_border: hsla(0.0, 0.0, 1.0, 0.085),
                 panel_bg: hsla(0.0, 0.0, 0.08, 0.34),
@@ -105,11 +211,6 @@ impl StudioPalette {
                 danger: rgb(0xF87171).into(),
             },
             ThemePreference::Light => Self {
-                window_bg: if native_mica_matches {
-                    transparent_black()
-                } else {
-                    hsla(0.0, 0.0, 0.953, 0.96)
-                },
                 card_bg: hsla(0.0, 0.0, 1.0, 0.72),
                 card_border: hsla(0.0, 0.0, 0.0, 0.08),
                 panel_bg: hsla(0.0, 0.0, 1.0, 0.48),
@@ -491,5 +592,46 @@ mod tests {
             rgb_hex(StudioPalette::for_mode(ThemePreference::Dark).success),
             (0x22, 0xC5, 0x5E)
         );
+    }
+
+    fn blend_over(fg: Hsla, bg: Hsla) -> Hsla {
+        let f: gpui_kit::Rgba = fg.into();
+        let b: gpui_kit::Rgba = bg.into();
+        let a = f.a;
+        let out = gpui_kit::Rgba {
+            r: f.r * a + b.r * (1.0 - a),
+            g: f.g * a + b.g * (1.0 - a),
+            b: f.b * a + b.b * (1.0 - a),
+            a: 1.0,
+        };
+        out.into()
+    }
+
+    #[test]
+    fn arc_space_theme_keeps_wcag_contrast_across_all_space_colors() {
+        for &(name, hex) in larik_core::SPACE_COLORS {
+            for is_dark in [true, false] {
+                let arc = ArcSpaceTheme::build(hex, is_dark, true);
+                let text_on_frame = blend_over(arc.chrome_text, arc.frame_bg_solid);
+                assert!(
+                    contrast_ratio(text_on_frame, arc.frame_bg_solid) >= 7.0,
+                    "{name} (dark={is_dark}) chrome text on frame must clear AAA"
+                );
+
+                let active_tab_surface = blend_over(arc.tab_active_bg, arc.frame_bg_solid);
+                let text_on_tab = blend_over(arc.chrome_text, active_tab_surface);
+                assert!(
+                    contrast_ratio(text_on_tab, active_tab_surface) >= 7.0,
+                    "{name} (dark={is_dark}) chrome text on active tab must clear AAA"
+                );
+
+                let url_surface = blend_over(arc.url_bar_bg, arc.frame_bg_solid);
+                let text_on_url = blend_over(arc.chrome_text, url_surface);
+                assert!(
+                    contrast_ratio(text_on_url, url_surface) >= 7.0,
+                    "{name} (dark={is_dark}) chrome text on url bar must clear AAA"
+                );
+            }
+        }
     }
 }

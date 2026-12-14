@@ -22,6 +22,14 @@ pub const SPACE_COLORS: &[(&str, &str)] = &[
     ("Rose", "#F43F5E"),
     ("Sky", "#0EA5E9"),
     ("Violet", "#A855F7"),
+    ("Cobalt", "#3B82F6"),
+    ("Teal", "#14B8A6"),
+    ("Mint", "#34D399"),
+    ("Lime", "#84CC16"),
+    ("Tangerine", "#FB923C"),
+    ("Pink", "#EC4899"),
+    ("Lavender", "#C084FC"),
+    ("Slate", "#64748B"),
 ];
 
 pub const DEFAULT_AUTO_ARCHIVE_DAYS: u32 = 30;

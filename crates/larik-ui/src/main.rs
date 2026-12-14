@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod command_palette;
 mod completion;
 mod connection_dialog;
 mod grid_actions_ui;
@@ -8,6 +9,7 @@ mod mcp_bridge;
 mod mcp_page;
 mod motion;
 mod notes_ui;
+mod popout_tab;
 mod results_table;
 mod settings_page;
 mod snippets_page;

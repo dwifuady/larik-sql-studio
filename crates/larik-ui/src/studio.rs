@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable as _;
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::base::MotionReveal;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
@@ -19,29 +20,84 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme;
-use gpui_kit::component::{Icon, Sizable as _, TITLE_BAR_HEIGHT, h_flex, v_flex};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, ElementId, Entity,
-    FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _, IntoElement,
-    KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, WindowBounds, div, hsla, px, rgb, transparent_black,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context,
+    ElementId, Entity, FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TouchPhase, UniformListScrollHandle, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowOptions, div, px, rgb, size, transparent_black,
     uniform_list,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
-const FOOTER_MAX_WORKSPACES: usize = 3;
-const RAIL_PEEK_OPEN_DELAY_MS: u64 = 220;
-const RAIL_PEEK_CLOSE_DELAY_MS: u64 = 180;
+const FOOTER_MAX_WORKSPACES: usize = 4;
+const ARC_RAIL_WIDTH: f32 = 248.0;
+const ARC_FRAME_INSET: f32 = 8.0;
+const ARC_CANVAS_RADIUS: f32 = 12.0;
+const RAIL_PEEK_OPEN_DELAY_MS: u64 = 110;
+const RAIL_PEEK_CLOSE_DELAY_MS: u64 = 160;
 const RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS: u64 = 280;
-const RAIL_PEEK_OPEN_ANIM_MS: u64 = 160;
-const RAIL_PEEK_CLOSE_ANIM_MS: u64 = 120;
+const RAIL_PEEK_OPEN_ANIM_MS: u64 = 135;
+const RAIL_PEEK_CLOSE_ANIM_MS: u64 = 100;
 const RAIL_PEEK_TRIGGER_WIDTH: f32 = 10.0;
 const RAIL_OVERLAY_INSET: f32 = 8.0;
 const RAIL_OVERLAY_RADIUS: f32 = 12.0;
 const RAIL_PEEK_OPEN_FROM_X: f32 = -20.0;
 const RAIL_PEEK_CLOSE_TO_X: f32 = -16.0;
+const SPACE_SWIPE_THRESHOLD_PX: f32 = 48.0;
+const SPACE_SWIPE_IDLE_RESET_MS: u64 = 180;
+const SPACE_SWIPE_COOLDOWN_MS: u64 = 380;
+const SPACE_SWIPE_LINE_PX: f32 = 28.0;
+
+#[derive(Debug, Default)]
+struct SpaceSwipeGesture {
+    accum_x: f32,
+    last_event_at: Option<Instant>,
+    cooldown_until: Option<Instant>,
+}
+
+impl SpaceSwipeGesture {
+    fn on_scroll(&mut self, dx_px: f32, dy_px: f32, phase: TouchPhase, now: Instant) -> Option<isize> {
+        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+            self.accum_x = 0.0;
+            return None;
+        }
+        if self.cooldown_until.is_some_and(|until| now < until) {
+            self.accum_x = 0.0;
+            return None;
+        }
+        if self
+            .last_event_at
+            .is_some_and(|prev| now.saturating_duration_since(prev) > Duration::from_millis(SPACE_SWIPE_IDLE_RESET_MS))
+        {
+            self.accum_x = 0.0;
+        }
+        self.last_event_at = Some(now);
+
+        if dx_px.abs() < 0.5 || dx_px.abs() <= dy_px.abs() * 1.25 {
+            return None;
+        }
+        if self.accum_x != 0.0 && self.accum_x.signum() != dx_px.signum() {
+            self.accum_x = 0.0;
+        }
+        self.accum_x += dx_px;
+
+        if self.accum_x <= -SPACE_SWIPE_THRESHOLD_PX {
+            self.accum_x = 0.0;
+            self.cooldown_until = Some(now + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS));
+            Some(1)
+        } else if self.accum_x >= SPACE_SWIPE_THRESHOLD_PX {
+            self.accum_x = 0.0;
+            self.cooldown_until = Some(now + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS));
+            Some(-1)
+        } else {
+            None
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum RailPeekPhase {
@@ -299,6 +355,7 @@ fn footer_space_window(total: usize, offset: usize) -> (usize, usize) {
     (start, start + FOOTER_MAX_WORKSPACES)
 }
 
+#[cfg(test)]
 fn filter_palette_databases<'a>(
     databases: &'a [DatabaseInfo],
     query_lower: &str,
@@ -309,6 +366,7 @@ fn filter_palette_databases<'a>(
         .collect()
 }
 
+#[cfg(test)]
 fn initial_db_palette_selection(
     filtered: &[&DatabaseInfo],
     current_db: Option<&str>,
@@ -327,6 +385,7 @@ fn initial_db_palette_selection(
     filtered.iter().position(|d| d.is_accessible)
 }
 
+#[cfg(test)]
 fn resolve_db_palette_selection(
     filtered: &[&DatabaseInfo],
     stored: Option<usize>,
@@ -341,6 +400,7 @@ fn resolve_db_palette_selection(
     initial_db_palette_selection(filtered, current_db, query_lower)
 }
 
+#[cfg(test)]
 fn step_db_palette_selection(
     filtered: &[&DatabaseInfo],
     current: Option<usize>,
@@ -398,6 +458,12 @@ use larik_data::{
 };
 use uuid::Uuid;
 
+use crate::command_palette::{
+    CommandPaletteMode, PaletteAction, PaletteScope, PaletteSnapshot, PaletteSnippetSummary,
+    PaletteSpaceSummary, PaletteTabSummary, build_palette_items, child_index_for_item,
+    expand_snippet_body, initial_palette_selection, parse_query_scope, render_command_palette,
+    resolve_palette_selection, step_palette_selection,
+};
 use crate::completion::{CompletionSnapshot, PostInsertAction, SqlCompletionProvider};
 use crate::connection_dialog::{
     ConnectionModal, ConnectionModalAction, render_connection_modal, workspace_icon_name,
@@ -411,8 +477,8 @@ use crate::history_page::{HistoryPageState, HistorySegment, render_history_page}
 use crate::mcp_bridge::{McpBridgeCommand, start_mcp_pipe_server};
 use crate::mcp_page::{AgentClientKind, PendingMcpApproval, render_mcp_approval_modal};
 use crate::motion::{
-    DRAWER_ENTER_MS, SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_SWITCH_MS,
-    animate_card_enter, animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
+    DRAWER_ENTER_MS, SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_HOVER_DB_MS,
+    TAB_SWITCH_MS, animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
     apply_animation_preference, is_animating, sample_oneshot, sample_oneshot_ease_in,
 };
 use crate::notes_ui::{
@@ -420,12 +486,15 @@ use crate::notes_ui::{
     compute_editor_markers, render_editor_note_overlays, render_note_editor_popover,
     render_notes_pane, render_notes_toolbar_button, render_tab_note_badge,
 };
+use crate::popout_tab::{PopoutLiveContext, PopoutTabInit, PopoutTabView};
 use crate::results_table::ResultTableDelegate;
 use crate::settings_page::{SettingsPageState, SettingsSection, render_settings_page};
 use crate::snippets_page::SnippetsPageState;
-use crate::theme::{StudioPalette, apply_larik_theme, parse_hex_color};
+use crate::theme::{ArcSpaceTheme, StudioPalette, apply_larik_theme, parse_hex_color};
 use crate::update_banner::{UpdateState, render_update_banner};
-use crate::window_title_bar::render_app_title_bar;
+use crate::window_title_bar::{
+    ARC_COLLAPSED_CHROME_HEIGHT, render_app_title_bar, render_arc_studio_top_chrome,
+};
 
 gpui_kit::actions!(
     larik,
@@ -434,18 +503,22 @@ gpui_kit::actions!(
         RunStatementNewResult,
         RunAll,
         NewTab,
+        OpenCommandPalette,
         CloseTab,
         NextTab,
         PrevTab,
         ToggleRail,
+        ToggleResults,
         ToggleSchema,
         ToggleTheme,
+        OpenSettings,
         OpenHistory,
         NewNote,
         DismissModal,
         DbPaletteUp,
         DbPaletteDown,
         DbPaletteConfirm,
+        PaletteCycleScope,
         AcceptCompletionOrIndent,
         GridCopy,
         GridCopyWithHeaders,
@@ -469,18 +542,23 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("ctrl-\\", RunStatementNewResult, None),
         KeyBinding::new("f5", RunAll, None),
         KeyBinding::new("ctrl-t", NewTab, None),
+        KeyBinding::new("ctrl-p", OpenCommandPalette, None),
+        KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("ctrl-b", ToggleRail, None),
+        KeyBinding::new("ctrl-j", ToggleResults, None),
         KeyBinding::new("ctrl-k", ToggleSchema, None),
         KeyBinding::new("ctrl-shift-l", ToggleTheme, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-shift-h", OpenHistory, None),
         KeyBinding::new("ctrl-alt-n", NewNote, None),
         KeyBinding::new("escape", DismissModal, Some("StudioModal")),
         KeyBinding::new("up", DbPaletteUp, Some("DbPalette")),
         KeyBinding::new("down", DbPaletteDown, Some("DbPalette")),
         KeyBinding::new("enter", DbPaletteConfirm, Some("DbPalette")),
+        KeyBinding::new("tab", PaletteCycleScope, Some("DbPalette")),
         KeyBinding::new("tab", AcceptCompletionOrIndent, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-space", ShowCompletions, Some("Input && mode == editor")),
         KeyBinding::new("ctrl-c", GridCopy, Some("DataTable")),
@@ -602,11 +680,11 @@ pub(crate) struct ResultTabItem {
 }
 
 impl ResultTabItem {
-    fn is_messages_only(&self) -> bool {
+    pub(crate) fn is_messages_only(&self) -> bool {
         is_messages_only_result(&self.result)
     }
 
-    fn detail_label(&self) -> String {
+    pub(crate) fn detail_label(&self) -> String {
         if self.result.is_error {
             "Error".to_string()
         } else if self.is_messages_only() {
@@ -663,7 +741,11 @@ impl TabRuntime {
         format!("Result {number}")
     }
 
-    fn apply_results(&mut self, incoming: Vec<QueryResult>, append: bool) -> Option<ResultTabItem> {
+    pub(crate) fn apply_results(
+        &mut self,
+        incoming: Vec<QueryResult>,
+        append: bool,
+    ) -> Option<ResultTabItem> {
         if incoming.is_empty() {
             return None;
         }
@@ -726,7 +808,7 @@ impl TabRuntime {
         replaced
     }
 
-    fn close_result(&mut self, result_id: &str) -> Option<ResultTabItem> {
+    pub(crate) fn close_result(&mut self, result_id: &str) -> Option<ResultTabItem> {
         let pos = self.results.iter().position(|r| r.id == result_id)?;
         let was_active = self.active_result_id.as_deref() == Some(result_id);
         let removed = self.results.remove(pos);
@@ -796,6 +878,8 @@ struct PendingPersist {
 
 pub struct StudioView {
     focus_handle: FocusHandle,
+    main_window_handle: AnyWindowHandle,
+    popped_out_tabs: HashMap<String, AnyWindowHandle>,
     pub(crate) catalog: ProviderCatalog,
     pub(crate) store: Arc<StudioStore>,
     pending_persist: Arc<Mutex<Option<PendingPersist>>>,
@@ -845,9 +929,13 @@ pub struct StudioView {
     rename_result_input: Option<Entity<InputState>>,
     _rename_result_sub: Option<Subscription>,
     rail_context_menu: Option<RailContextMenu>,
+    hovered_tab_id: Option<String>,
+    hover_tab_anim_gen: u64,
     last_grouping_space_id: Option<String>,
     last_grouping_ids: Vec<String>,
     db_palette_open: bool,
+    command_palette_mode: CommandPaletteMode,
+    command_palette_scope: PaletteScope,
     db_palette_input: Option<Entity<InputState>>,
     db_palette_selected: Option<usize>,
     db_palette_scroll_handle: ScrollHandle,
@@ -889,6 +977,7 @@ pub struct StudioView {
     recent_tab_anim: Option<(String, u64)>,
     rail_toggle_gen: u64,
     rail_peek: RailPeekState,
+    space_swipe: SpaceSwipeGesture,
     workspace_return_gen: u64,
 }
 
@@ -1043,14 +1132,21 @@ impl StudioView {
         });
         let weak_for_close = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let _ = weak_for_close.update(cx, |this, cx| {
-                this.flush_on_window_close(window, cx);
-            });
+            let popout_handles = weak_for_close
+                .update(cx, |this, cx| this.flush_on_window_close(window, cx))
+                .unwrap_or_default();
+            for handle in popout_handles {
+                let _ = handle.update(cx, |_, popout_window, _| {
+                    popout_window.remove_window();
+                });
+            }
             true
         });
 
         let mut view = Self {
             focus_handle: cx.focus_handle(),
+            main_window_handle: window.window_handle(),
+            popped_out_tabs: HashMap::new(),
             catalog,
             store,
             pending_persist: Arc::new(Mutex::new(None)),
@@ -1096,9 +1192,13 @@ impl StudioView {
             rename_result_input: None,
             _rename_result_sub: None,
             rail_context_menu: None,
+            hovered_tab_id: None,
+            hover_tab_anim_gen: 0,
             last_grouping_space_id: None,
             last_grouping_ids: Vec::new(),
             db_palette_open: false,
+            command_palette_mode: CommandPaletteMode::NewTab,
+            command_palette_scope: PaletteScope::All,
             db_palette_input: None,
             db_palette_selected: None,
             db_palette_scroll_handle: ScrollHandle::new(),
@@ -1134,6 +1234,7 @@ impl StudioView {
             recent_tab_anim: None,
             rail_toggle_gen: 0,
             rail_peek: RailPeekState::default(),
+            space_swipe: SpaceSwipeGesture::default(),
             workspace_return_gen: 0,
         };
 
@@ -1233,12 +1334,13 @@ impl StudioView {
         .detach();
     }
 
-    fn flush_on_window_close(&mut self, window: &Window, cx: &App) {
+    fn flush_on_window_close(&mut self, window: &Window, cx: &App) -> Vec<AnyWindowHandle> {
         if let Some(placement) = Self::capture_window_placement(window, cx) {
             self.state.window_placement = Some(placement);
         }
         self.flush_pending_notes();
         let _ = self.store.save_snapshot_only(&self.state, &self.catalog);
+        self.popped_out_tabs.drain().map(|(_, h)| h).collect()
     }
 
     pub(crate) fn flush_before_update_exit(&mut self) {
@@ -1732,6 +1834,47 @@ impl StudioView {
         }
     }
 
+    fn cycle_space(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let active_id = self.state.active_space_id.as_deref();
+        let visible: Vec<String> = self
+            .state
+            .spaces
+            .iter()
+            .filter(|s| !s.is_hidden || active_id == Some(s.id.as_str()))
+            .map(|s| s.id.clone())
+            .collect();
+        if visible.len() <= 1 {
+            return;
+        }
+        let current_idx = active_id
+            .and_then(|id| visible.iter().position(|s| s == id))
+            .unwrap_or(0) as isize;
+        let target_idx = (current_idx + delta).clamp(0, (visible.len() - 1) as isize) as usize;
+        if target_idx as isize == current_idx {
+            return;
+        }
+        if let Some(target_id) = visible.get(target_idx).cloned() {
+            self.switch_space(target_id, window, cx);
+        }
+    }
+
+    fn handle_space_swipe_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pixel_delta = event.delta.pixel_delta(px(SPACE_SWIPE_LINE_PX));
+        let dx = f32::from(pixel_delta.x);
+        let dy = f32::from(pixel_delta.y);
+        if let Some(dir) = self
+            .space_swipe
+            .on_scroll(dx, dy, event.touch_phase, Instant::now())
+        {
+            self.cycle_space(dir, window, cx);
+        }
+    }
+
     fn switch_space(&mut self, space_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.active_space_id.as_deref() == Some(space_id.as_str()) {
             self.workspace_dropdown_open = false;
@@ -1757,6 +1900,7 @@ impl StudioView {
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
+        self.hovered_tab_id = None;
         self.expanded_tables.clear();
         self.close_db_palette(cx);
         self.cancel_rename(cx);
@@ -1857,12 +2001,21 @@ impl StudioView {
     }
 
     fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_section(SettingsSection::Appearance, window, cx);
+    }
+
+    fn open_settings_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_rail_peek(true, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
         self.history_page = None;
-        self.close_db_palette(cx);
+        self.close_command_palette(None, cx);
         self.cancel_rename(cx);
         self.cancel_group_rename(cx);
         self.cancel_result_rename(cx);
@@ -1871,13 +2024,19 @@ impl StudioView {
         if let Ok(loaded) = self.store.load_snippets() {
             self.snippets = loaded;
         }
-        self.settings_page = Some(SettingsPageState::new(
+        let mut page = SettingsPageState::new(
             self.snippets.clone(),
             &self.store,
             window,
             cx,
-        ));
+        );
+        page.active_section = section;
+        self.settings_page = Some(page);
         self.managing_settings = true;
+        window.focus(&self.focus_handle, cx);
+        if section == SettingsSection::AiAgents {
+            self.start_mcp_activity_polling(cx);
+        }
         cx.notify();
     }
 
@@ -2604,59 +2763,68 @@ impl StudioView {
     }
 
     fn prompt_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.rail_context_menu = None;
-        let accessible_count = self
-            .active_space_id()
-            .and_then(|id| self.space_runtime.get(&id))
-            .filter(|rt| rt.connection_state() == ConnectionState::Connected)
-            .map(|rt| rt.databases.iter().filter(|d| d.is_accessible).count())
-            .unwrap_or(0);
-
-        if accessible_count > 1 {
-            self.open_db_palette(window, cx);
-        } else {
-            let default_db = self.active_tab_database();
-            self.new_tab_for_database(default_db, window, cx);
-        }
+        self.open_command_palette(CommandPaletteMode::NewTab, window, cx);
     }
 
-    fn open_db_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_command_palette(
+        &mut self,
+        mode: CommandPaletteMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.dismiss_rail_peek(true, cx);
+        self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
         self.rail_context_menu = None;
         self.cancel_rename(cx);
         self.cancel_group_rename(cx);
+        self.cancel_result_rename(cx);
 
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Filter databases… (↑↓ navigate, Enter to open)")
-        });
+        let placeholder = match mode {
+            CommandPaletteMode::NewTab => "Open tab in database, or search commands & snippets…",
+            CommandPaletteMode::Commands => "Type a command, database, tab, workspace, or snippet…",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&input, window, |this, entity, event: &InputEvent, window, cx| {
             match event {
                 InputEvent::Change => {
-                    let query = entity.read(cx).value().trim().to_ascii_lowercase();
-                    this.reset_db_palette_selection(&query);
+                    let query = entity.read(cx).value().to_string();
+                    this.reset_command_palette_selection(&query, Some(window));
                     cx.notify();
                 }
                 InputEvent::PressEnter {
                     secondary: false,
                     shift: false,
                 } => {
-                    this.confirm_db_palette_selection(window, cx);
+                    this.confirm_command_palette_selection(window, cx);
                 }
                 _ => {}
             }
         });
         input.update(cx, |s, cx| s.focus(window, cx));
         self.db_palette_open = true;
+        self.command_palette_mode = mode;
+        self.command_palette_scope = PaletteScope::All;
         self.db_palette_input = Some(input);
         self.db_palette_scroll_handle = ScrollHandle::new();
-        self.reset_db_palette_selection("");
+        self.reset_command_palette_selection("", Some(window));
         self._db_palette_sub = Some(sub);
         cx.notify();
     }
 
-    fn close_db_palette(&mut self, cx: &mut Context<Self>) {
+    fn restore_studio_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.managing_workspaces && !self.managing_settings && self.history_page.is_none() {
+            self.editor_state.update(cx, |ed, cx| ed.focus(window, cx));
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    pub(crate) fn close_command_palette(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.db_palette_open {
             return;
         }
@@ -2664,82 +2832,409 @@ impl StudioView {
         self.db_palette_input = None;
         self.db_palette_selected = None;
         self._db_palette_sub = None;
+        if let Some(window) = window {
+            self.restore_studio_focus(window, cx);
+        }
         cx.notify();
     }
 
-    fn db_palette_query(&self, cx: &App) -> String {
+    fn close_db_palette(&mut self, cx: &mut Context<Self>) {
+        self.close_command_palette(None, cx);
+    }
+
+    pub(crate) fn set_command_palette_scope(
+        &mut self,
+        scope: PaletteScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_palette_scope = scope;
+        let query = self.command_palette_raw_query(cx);
+        self.reset_command_palette_selection(&query, Some(window));
+        if let Some(input) = self.db_palette_input.as_ref() {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn cycle_command_palette_scope(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.db_palette_open {
+            return;
+        }
+        let next = self.command_palette_scope.next();
+        self.set_command_palette_scope(next, window, cx);
+    }
+
+    fn command_palette_raw_query(&self, cx: &App) -> String {
         self.db_palette_input
             .as_ref()
-            .map(|i| i.read(cx).value().trim().to_ascii_lowercase())
+            .map(|i| i.read(cx).value().to_string())
             .unwrap_or_default()
     }
 
-    fn reset_db_palette_selection(&mut self, query_lower: &str) {
-        let current_db = self.active_tab_database();
-        let next = self
-            .active_space_id()
-            .and_then(|id| self.space_runtime.get(&id))
-            .and_then(|rt| {
-                let filtered = filter_palette_databases(&rt.databases, query_lower);
-                initial_db_palette_selection(&filtered, current_db.as_deref(), query_lower)
-            });
-        self.db_palette_selected = next;
-        if let Some(ix) = next {
-            self.db_palette_scroll_handle.scroll_to_item(ix);
+    fn build_palette_snapshot(&self, window: Option<&Window>) -> PaletteSnapshot {
+        let active_space = self.state.active_space();
+        let active_tab = active_space.and_then(|s| s.active_tab());
+        let space_rt = active_space
+            .and_then(|s| self.space_runtime.get(&s.id));
+        let tab_rt = active_tab.and_then(|t| self.tab_runtime.get(&t.id));
+
+        let space_color = active_space
+            .map(|s| parse_hex_color(&s.color))
+            .unwrap_or_else(|| StudioPalette::for_mode(self.state.theme).accent);
+        let connection_state = space_rt
+            .map(SpaceRuntime::connection_state)
+            .unwrap_or(ConnectionState::Disconnected);
+        let databases = space_rt
+            .map(|rt| rt.databases.as_ref().clone())
+            .unwrap_or_default();
+        let current_db = active_tab
+            .and_then(|t| t.database.clone())
+            .or_else(|| active_space.and_then(|s| s.active_database.clone()));
+        let has_results = tab_rt.is_some_and(|rt| !rt.results.is_empty());
+        let results_visible = tab_rt.is_some_and(|rt| !rt.results.is_empty() && !rt.results_dismissed);
+        let is_running = tab_rt.is_some_and(|rt| rt.running);
+        let is_dark = StudioPalette::resolve_is_dark(self.state.theme, window);
+        let active_tab_pinned = active_tab.is_some_and(|t| t.is_pinned);
+        let active_tab_popped_out = active_tab.is_some_and(|t| self.is_tab_popped_out(&t.id));
+        let has_active_tab = active_tab.is_some();
+        let can_group_by_db = active_space.is_some_and(SpaceState::has_ungrouped_database_cluster);
+        let can_undo_grouping = active_space.is_some_and(|space| {
+            self.last_grouping_space_id.as_deref() == Some(space.id.as_str())
+                && self
+                    .last_grouping_ids
+                    .iter()
+                    .any(|gid| space.tab_group(gid).is_some())
+        });
+
+        let tabs = active_space
+            .map(|space| {
+                space
+                    .tabs
+                    .iter()
+                    .map(|tab| PaletteTabSummary {
+                        id: tab.id.clone(),
+                        title: tab.title.clone(),
+                        database: tab.database.clone(),
+                        is_active: active_tab.is_some_and(|a| a.id == tab.id),
+                        is_pinned: tab.is_pinned,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let spaces = self
+            .state
+            .spaces
+            .iter()
+            .filter(|space| {
+                let is_active = active_space.is_some_and(|a| a.id == space.id);
+                !space.is_hidden || is_active
+            })
+            .map(|space| {
+                let provider_label = self
+                    .catalog
+                    .find(&space.profile.provider_id)
+                    .map(|p| p.display_name().to_string())
+                    .unwrap_or_else(|| space.profile.provider_id.clone());
+                PaletteSpaceSummary {
+                    id: space.id.clone(),
+                    name: space.name.clone(),
+                    color: space.color.clone(),
+                    icon: workspace_icon_name(space.icon.as_deref()),
+                    provider_label,
+                    is_active: active_space.is_some_and(|a| a.id == space.id),
+                }
+            })
+            .collect();
+
+        let dialect_id = active_space
+            .map(|s| s.profile.provider_id.as_str())
+            .unwrap_or("mssql");
+        let dialect_snippets = snippets_for_dialect(&self.snippets, dialect_id);
+        let snippets = dialect_snippets
+            .into_iter()
+            .enumerate()
+            .map(|(idx, sn)| PaletteSnippetSummary {
+                id: format!("{}-{idx}", sn.trigger),
+                trigger: sn.trigger,
+                name: sn.name,
+                category: sn.category.unwrap_or_else(|| "SQL".to_string()),
+                body: sn.content,
+            })
+            .collect();
+
+        PaletteSnapshot {
+            space_color,
+            connection_state,
+            databases,
+            current_db,
+            rail_open: self.state.rail_open,
+            schema_pane_open: self.state.schema_pane_open,
+            notes_pane_open: self.state.notes_pane_open,
+            has_results,
+            results_visible,
+            is_running,
+            is_dark,
+            animations_enabled: self.state.animations_enabled,
+            active_tab_pinned,
+            active_tab_popped_out,
+            has_active_tab,
+            can_group_by_db,
+            can_undo_grouping,
+            has_archived_tabs: !self.state.archived_tabs.is_empty(),
+            tabs,
+            spaces,
+            snippets,
         }
     }
 
-    fn move_db_palette_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+    fn reset_command_palette_selection(&mut self, raw_query: &str, window: Option<&Window>) {
+        let snapshot = self.build_palette_snapshot(window);
+        let items = build_palette_items(
+            &snapshot,
+            self.command_palette_mode,
+            self.command_palette_scope,
+            raw_query,
+        );
+        let (_, clean_query) = parse_query_scope(self.command_palette_scope, raw_query);
+        let next = initial_palette_selection(
+            &items,
+            self.command_palette_mode,
+            &clean_query.to_ascii_lowercase(),
+        );
+        self.db_palette_selected = next;
+        if let Some(ix) = next {
+            self.db_palette_scroll_handle
+                .scroll_to_item(child_index_for_item(&items, ix));
+        }
+    }
+
+    fn move_command_palette_selection(
+        &mut self,
+        delta: isize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.db_palette_open {
             return;
         }
-        let query = self.db_palette_query(cx);
-        let current_db = self.active_tab_database();
-        let next = self
-            .active_space_id()
-            .and_then(|id| self.space_runtime.get(&id))
-            .and_then(|rt| {
-                let filtered = filter_palette_databases(&rt.databases, &query);
-                let current = resolve_db_palette_selection(
-                    &filtered,
-                    self.db_palette_selected,
-                    current_db.as_deref(),
-                    &query,
-                );
-                step_db_palette_selection(&filtered, current, delta)
-            });
+        let raw_query = self.command_palette_raw_query(cx);
+        let snapshot = self.build_palette_snapshot(Some(window));
+        let items = build_palette_items(
+            &snapshot,
+            self.command_palette_mode,
+            self.command_palette_scope,
+            &raw_query,
+        );
+        let (_, clean_query) = parse_query_scope(self.command_palette_scope, &raw_query);
+        let current = resolve_palette_selection(
+            &items,
+            self.db_palette_selected,
+            self.command_palette_mode,
+            &clean_query.to_ascii_lowercase(),
+        );
+        let next = step_palette_selection(&items, current, delta);
         self.db_palette_selected = next;
         if let Some(ix) = next {
-            self.db_palette_scroll_handle.scroll_to_item(ix);
+            self.db_palette_scroll_handle
+                .scroll_to_item(child_index_for_item(&items, ix));
         }
         cx.notify();
     }
 
-    fn confirm_db_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn confirm_command_palette_selection(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.db_palette_open {
             return;
         }
-        let query = self.db_palette_query(cx);
-        let current_db = self.active_tab_database();
-        let picked = self
-            .active_space_id()
-            .and_then(|id| self.space_runtime.get(&id))
-            .and_then(|rt| {
-                let filtered = filter_palette_databases(&rt.databases, &query);
-                let selected = resolve_db_palette_selection(
-                    &filtered,
-                    self.db_palette_selected,
-                    current_db.as_deref(),
-                    &query,
-                )?;
-                filtered
-                    .get(selected)
-                    .filter(|d| d.is_accessible)
-                    .map(|d| d.name.clone())
-            });
-        if let Some(db) = picked {
-            self.close_db_palette(cx);
-            self.new_tab_for_database(Some(db), window, cx);
+        let raw_query = self.command_palette_raw_query(cx);
+        let snapshot = self.build_palette_snapshot(Some(window));
+        let items = build_palette_items(
+            &snapshot,
+            self.command_palette_mode,
+            self.command_palette_scope,
+            &raw_query,
+        );
+        let (_, clean_query) = parse_query_scope(self.command_palette_scope, &raw_query);
+        let picked = resolve_palette_selection(
+            &items,
+            self.db_palette_selected,
+            self.command_palette_mode,
+            &clean_query.to_ascii_lowercase(),
+        )
+        .and_then(|ix| items.get(ix))
+        .filter(|it| it.enabled)
+        .map(|it| it.action.clone());
+
+        if let Some(action) = picked {
+            self.execute_palette_action(action, window, cx);
+        }
+    }
+
+    pub(crate) fn execute_palette_action(
+        &mut self,
+        action: PaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let needs_studio_surface = !matches!(
+            action,
+            PaletteAction::OpenSettingsSection(_)
+                | PaletteAction::OpenManageWorkspaces
+                | PaletteAction::ToggleTheme
+                | PaletteAction::SetTheme(_)
+                | PaletteAction::ToggleAnimations
+                | PaletteAction::CheckForUpdates
+        );
+        if needs_studio_surface {
+            if self.managing_settings {
+                self.close_settings_page(cx);
+            }
+            if self.managing_workspaces {
+                self.close_manage_workspaces(cx);
+            }
+        }
+        self.close_command_palette(Some(window), cx);
+
+        match action {
+            PaletteAction::NewTabForDatabase(db) => {
+                self.new_tab_for_database(db, window, cx);
+            }
+            PaletteAction::SwitchTabDatabase(db) => {
+                self.select_database(db, window, cx);
+            }
+            PaletteAction::ToggleRail => {
+                self.toggle_rail(cx);
+            }
+            PaletteAction::ToggleResultsPane => {
+                self.history_page = None;
+                self.toggle_results_pane(cx);
+            }
+            PaletteAction::ToggleSchemaPane => {
+                self.history_page = None;
+                self.toggle_schema_pane(cx);
+            }
+            PaletteAction::ToggleNotesPane => {
+                self.history_page = None;
+                self.toggle_notes_pane(cx);
+            }
+            PaletteAction::RunStatement => {
+                self.history_page = None;
+                self.run_query(true, false, cx);
+            }
+            PaletteAction::RunStatementNewResult => {
+                self.history_page = None;
+                self.run_query(true, true, cx);
+            }
+            PaletteAction::RunAll => {
+                self.history_page = None;
+                self.run_query(false, false, cx);
+            }
+            PaletteAction::CancelQuery => {
+                self.cancel_active_query(cx);
+            }
+            PaletteAction::CloseCurrentTab => {
+                if let Some(tab_id) = self.active_tab_id() {
+                    self.archive_tab(tab_id, window, cx);
+                }
+            }
+            PaletteAction::RenameCurrentTab => {
+                if let Some(tab_id) = self.active_tab_id() {
+                    if !self.state.rail_open {
+                        self.toggle_rail(cx);
+                    }
+                    self.start_rename_tab(tab_id, window, cx);
+                }
+            }
+            PaletteAction::TogglePinCurrentTab => {
+                if let Some(tab_id) = self.active_tab_id() {
+                    self.toggle_pin_tab(tab_id, cx);
+                }
+            }
+            PaletteAction::PopOutOrDockCurrentTab => {
+                if let Some(tab_id) = self.active_tab_id() {
+                    if self.is_tab_popped_out(&tab_id) {
+                        self.dock_popout_tab(&tab_id, cx);
+                    } else {
+                        self.pop_out_tab(tab_id, cx);
+                    }
+                }
+            }
+            PaletteAction::NextTab => {
+                self.cycle_tab(1, window, cx);
+            }
+            PaletteAction::PrevTab => {
+                self.cycle_tab(-1, window, cx);
+            }
+            PaletteAction::GroupTabsByDatabase => {
+                self.group_tabs_by_database(cx);
+            }
+            PaletteAction::UndoGrouping => {
+                self.undo_grouping(cx);
+            }
+            PaletteAction::NewNoteAtCaret => {
+                self.history_page = None;
+                self.create_note_at_caret(window, cx);
+            }
+            PaletteAction::CopyResultsTsv => {
+                self.copy_active_tsv(cx);
+            }
+            PaletteAction::ConnectActiveSpace => {
+                if let Some(id) = self.active_space_id() {
+                    self.connect_space(id, cx);
+                }
+            }
+            PaletteAction::DisconnectActiveSpace => {
+                if let Some(id) = self.active_space_id() {
+                    self.disconnect_space(id, cx);
+                }
+            }
+            PaletteAction::OpenConnectionSettings => {
+                if let Some(id) = self.active_space_id() {
+                    self.open_connection_modal(id, window, cx);
+                }
+            }
+            PaletteAction::CreateWorkspace => {
+                self.create_workspace(window, cx);
+            }
+            PaletteAction::OpenManageWorkspaces => {
+                self.open_manage_workspaces(cx);
+            }
+            PaletteAction::SwitchSpace(space_id) => {
+                self.switch_space(space_id, window, cx);
+            }
+            PaletteAction::SwitchTab(tab_id) => {
+                self.history_page = None;
+                self.switch_tab(tab_id, window, cx);
+            }
+            PaletteAction::OpenSettingsSection(section) => {
+                self.open_settings_section(section, window, cx);
+            }
+            PaletteAction::OpenHistory(segment) => {
+                self.open_history_page(segment, window, cx);
+            }
+            PaletteAction::ToggleTheme => {
+                self.toggle_theme(window, cx);
+            }
+            PaletteAction::SetTheme(pref) => {
+                self.set_theme(pref, window, cx);
+            }
+            PaletteAction::ToggleAnimations => {
+                let next = !self.state.animations_enabled;
+                self.set_animations_enabled(next, cx);
+            }
+            PaletteAction::CheckForUpdates => {
+                self.check_for_updates_now(cx);
+            }
+            PaletteAction::InsertSnippet { body, .. } => {
+                self.history_page = None;
+                let expanded = expand_snippet_body(&body);
+                self.insert_into_editor(expanded, window, cx);
+            }
         }
     }
 
@@ -3040,8 +3535,248 @@ impl StudioView {
         self.switch_tab(next_id, window, cx);
     }
 
+    fn is_tab_popped_out(&self, tab_id: &str) -> bool {
+        self.popped_out_tabs.contains_key(tab_id)
+    }
+
+    pub(crate) fn popout_context(
+        &self,
+        space_id: &str,
+        tab_id: &str,
+    ) -> Option<PopoutLiveContext> {
+        let space = self.state.spaces.iter().find(|s| s.id == space_id)?;
+        let tab = space.tabs.iter().find(|t| t.id == tab_id)?;
+        let space_rt = self.space_runtime.get(space_id);
+        let database = tab.database.clone().or_else(|| space.active_database.clone());
+        let schema = space_rt
+            .and_then(|rt| {
+                rt.cached_schema(database.as_deref())
+                    .or_else(|| Some(Arc::clone(&rt.schema)))
+            })
+            .unwrap_or_else(|| Arc::new(Vec::new()));
+
+        Some(PopoutLiveContext {
+            space_name: space.name.clone(),
+            space_color: space.color.clone(),
+            profile: space.profile.clone(),
+            tab_title: tab.title.clone(),
+            database,
+            theme: self.state.theme,
+            connection_state: space_rt
+                .map(SpaceRuntime::connection_state)
+                .unwrap_or(ConnectionState::Disconnected),
+            databases: space_rt
+                .map(|rt| Arc::clone(&rt.databases))
+                .unwrap_or_else(|| Arc::new(Vec::new())),
+            schema,
+            server_version: space_rt.and_then(|rt| rt.server_version.clone()),
+        })
+    }
+
+    fn focus_popout_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popped_out_tabs.get(tab_id).copied() {
+            if handle
+                .update(cx, |_, window, _| {
+                    window.activate_window();
+                })
+                .is_err()
+            {
+                self.popped_out_tabs.remove(tab_id);
+                cx.notify();
+            }
+        }
+    }
+
+    fn dock_popout_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popped_out_tabs.get(tab_id).copied() {
+            let tab_id_owned = tab_id.to_string();
+            let weak_self = cx.weak_entity();
+            cx.defer(move |cx| {
+                let closed = handle
+                    .update(cx, |_, window, _| {
+                        window.remove_window();
+                    })
+                    .is_ok();
+                if !closed {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        this.popped_out_tabs.remove(&tab_id_owned);
+                        cx.notify();
+                    });
+                }
+            });
+        }
+    }
+
+    fn pop_out_tab(&mut self, tab_id: String, cx: &mut Context<Self>) {
+        self.rail_context_menu = None;
+        if self.is_tab_popped_out(&tab_id) {
+            self.focus_popout_tab(&tab_id, cx);
+            return;
+        }
+        let Some((space_id, initial_sql, tab_title, space_name)) =
+            self.state.spaces.iter().find_map(|space| {
+                let tab = space.tabs.iter().find(|t| t.id == tab_id)?;
+                Some((
+                    space.id.clone(),
+                    tab.content.clone(),
+                    tab.title.clone(),
+                    space.name.clone(),
+                ))
+            })
+        else {
+            return;
+        };
+        let Some(initial_context) = self.popout_context(&space_id, &tab_id) else {
+            return;
+        };
+        let initial_runtime = self.tab_runtime.remove(&tab_id).unwrap_or_default();
+        for item in &initial_runtime.results {
+            self.evict_result_table(&item.id, cx);
+        }
+
+        let init = PopoutTabInit {
+            parent: cx.weak_entity(),
+            space_id,
+            tab_id: tab_id.clone(),
+            initial_sql,
+            initial_context,
+            initial_runtime,
+            snippets: self.snippets.clone(),
+            catalog: self.catalog.clone(),
+            store: Arc::clone(&self.store),
+            sessions: Arc::clone(&self.sessions),
+            app_icon: Arc::clone(&self.app_icon),
+        };
+        let window_title = format!("{tab_title} — {space_name} · Larik SQL Studio");
+        let weak_self = cx.weak_entity();
+
+        cx.defer(move |cx| {
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(980.0), px(680.0)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(620.0), px(420.0))),
+                window_background: WindowBackgroundAppearance::MicaBackdrop,
+                ..TitleBar::window_options()
+            };
+            if let Ok((any_handle, _)) = gpui_kit::open_window(options, cx, |window, cx| {
+                window.set_window_title(&window_title);
+                cx.new(|cx| PopoutTabView::new(init, window, cx))
+            }) {
+                let _ = weak_self.update(cx, |this, cx| {
+                    this.popped_out_tabs.insert(tab_id, any_handle);
+                    cx.notify();
+                });
+            }
+        });
+    }
+
+    pub(crate) fn sync_popout_tab_content(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        content: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut old_text: Option<String> = None;
+        if let Some(tab) = self
+            .state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == space_id)
+            .and_then(|s| s.tabs.iter_mut().find(|t| t.id == tab_id))
+        {
+            old_text = Some(std::mem::replace(&mut tab.content, content.clone()));
+            tab.last_accessed_at = now_rfc3339();
+        }
+        if let Some(old) = old_text {
+            self.rebase_tab_notes(tab_id, &old, &content, cx);
+            self.persist(cx);
+        }
+    }
+
+    pub(crate) fn set_popout_tab_database(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        db_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(space) = self.state.spaces.iter_mut().find(|s| s.id == space_id) {
+            if let Some(tab) = space.tabs.iter_mut().find(|t| t.id == tab_id) {
+                tab.database = Some(db_name);
+                tab.last_accessed_at = now_rfc3339();
+            }
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn on_popout_window_closed(
+        &mut self,
+        space_id: &str,
+        tab_id: &str,
+        latest_sql: String,
+        runtime: TabRuntime,
+        activate_main: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.popped_out_tabs.remove(tab_id);
+        let mut old_text: Option<String> = None;
+        if let Some(tab) = self
+            .state
+            .spaces
+            .iter_mut()
+            .find(|s| s.id == space_id)
+            .and_then(|s| s.tabs.iter_mut().find(|t| t.id == tab_id))
+        {
+            old_text = Some(std::mem::replace(&mut tab.content, latest_sql.clone()));
+            tab.last_accessed_at = now_rfc3339();
+        }
+        if let Some(old) = old_text {
+            self.rebase_tab_notes(tab_id, &old, &latest_sql, cx);
+        }
+        if !runtime.results.is_empty() || runtime.last_summary.is_some() {
+            self.tab_runtime.insert(tab_id.to_string(), runtime);
+        }
+        self.persist(cx);
+
+        let main_handle = self.main_window_handle;
+        let weak_self = cx.weak_entity();
+        let space_id_owned = space_id.to_string();
+        let tab_id_owned = tab_id.to_string();
+        cx.defer(move |cx| {
+            let _ = main_handle.update(cx, |_, window, cx| {
+                if activate_main {
+                    window.activate_window();
+                }
+                let _ = weak_self.update(cx, |this, cx| {
+                    if activate_main {
+                        if this.state.active_space_id.as_deref() != Some(space_id_owned.as_str()) {
+                            this.switch_space(space_id_owned.clone(), window, cx);
+                        }
+                        this.switch_tab(tab_id_owned.clone(), window, cx);
+                    } else if this.active_tab_id().as_deref() == Some(tab_id_owned.as_str()) {
+                        this.sync_editor_from_active_tab(window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        });
+        cx.notify();
+    }
+
     fn archive_tab(&mut self, tab_id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.rail_context_menu = None;
+        if let Some(handle) = self.popped_out_tabs.remove(&tab_id) {
+            cx.defer(move |cx| {
+                let _ = handle.update(cx, |_, popout_window, _| {
+                    popout_window.remove_window();
+                });
+            });
+        }
         let Some(space_id) = self.active_space_id() else {
             return;
         };
@@ -4921,8 +5656,9 @@ impl Render for StudioView {
                         1.0
                     };
                     let x = self.rail_peek.anim_from_x * (1.0 - progress);
+                    let opacity_progress = (progress * 3.0).min(1.0);
                     let opacity = self.rail_peek.anim_from_opacity
-                        + (1.0 - self.rail_peek.anim_from_opacity) * progress;
+                        + (1.0 - self.rail_peek.anim_from_opacity) * opacity_progress;
                     self.rail_peek.last_x = x;
                     self.rail_peek.last_opacity = opacity;
                     Some((x, opacity, true))
@@ -4955,6 +5691,10 @@ impl Render for StudioView {
 
         let active_space = self.state.active_space();
         let active_tab = active_space.and_then(|s| s.active_tab());
+        let active_space_hex = active_space
+            .map(|s| s.color.as_str())
+            .unwrap_or("#6366F1");
+        let arc = ArcSpaceTheme::for_window(active_space_hex, self.state.theme, window);
         let default_space_rt = SpaceRuntime::default();
         let default_tab_rt = TabRuntime::default();
         let space_rt = active_space
@@ -4997,25 +5737,58 @@ impl Render for StudioView {
             .id("larik-studio-root")
             .track_focus(&self.focus_handle)
             .key_context(key_ctx)
-            .on_action(cx.listener(|this, _: &DbPaletteUp, _, cx| {
+            .on_action(cx.listener(|this, _: &DbPaletteUp, window, cx| {
                 if this.db_palette_open {
-                    this.move_db_palette_selection(-1, cx);
+                    this.move_command_palette_selection(-1, window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &DbPaletteDown, _, cx| {
+            .on_action(cx.listener(|this, _: &DbPaletteDown, window, cx| {
                 if this.db_palette_open {
-                    this.move_db_palette_selection(1, cx);
+                    this.move_command_palette_selection(1, window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &DbPaletteConfirm, window, cx| {
                 if this.db_palette_open {
-                    this.confirm_db_palette_selection(window, cx);
+                    this.confirm_command_palette_selection(window, cx);
                 } else {
                     cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PaletteCycleScope, window, cx| {
+                if this.db_palette_open {
+                    this.cycle_command_palette_scope(window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                if this.active_mcp_approval.is_none() && this.modal.is_none() {
+                    if this.db_palette_open
+                        && this.command_palette_mode == CommandPaletteMode::Commands
+                    {
+                        this.close_command_palette(Some(window), cx);
+                    } else {
+                        this.open_command_palette(CommandPaletteMode::Commands, window, cx);
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleResults, _, cx| {
+                if !this.managing_workspaces
+                    && !this.managing_settings
+                    && this.history_page.is_none()
+                {
+                    this.toggle_results_pane(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if this.managing_settings {
+                    this.close_settings_page(cx);
+                } else if this.active_mcp_approval.is_none() && this.modal.is_none() {
+                    this.open_settings_page(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
@@ -5152,14 +5925,17 @@ impl Render for StudioView {
                     this.resolve_active_mcp_approval(false, cx);
                 } else if this.modal.is_some() {
                     this.modal = None;
+                    this.restore_studio_focus(window, cx);
                     cx.notify();
                 } else if this.save_review_modal.is_some() {
                     if !this.save_review_modal.as_ref().is_some_and(|m| m.saving) {
                         this.save_review_modal = None;
+                        this.restore_studio_focus(window, cx);
                         cx.notify();
                     }
                 } else if this.reference_editor.is_some() {
                     this.close_reference_editor(cx);
+                    this.restore_studio_focus(window, cx);
                 } else if this.note_popover.is_some() {
                     this.close_note_popover(true, Some(window), cx);
                 } else if this.grid_context_menu.is_some() {
@@ -5170,13 +5946,16 @@ impl Render for StudioView {
                 } else if this.rail_context_menu.is_some() {
                     this.close_rail_context_menu(cx);
                 } else if this.db_palette_open {
-                    this.close_db_palette(cx);
+                    this.close_command_palette(Some(window), cx);
                 } else if this.renaming_tab_id.is_some() {
                     this.cancel_rename(cx);
+                    this.restore_studio_focus(window, cx);
                 } else if this.renaming_group_id.is_some() {
                     this.cancel_group_rename(cx);
+                    this.restore_studio_focus(window, cx);
                 } else if this.renaming_result.is_some() {
                     this.cancel_result_rename(cx);
+                    this.restore_studio_focus(window, cx);
                 } else if this.workspace_dropdown_open || this.db_dropdown_open {
                     this.workspace_dropdown_open = false;
                     this.db_dropdown_open = false;
@@ -5193,9 +5972,11 @@ impl Render for StudioView {
                         cx.notify();
                     } else {
                         this.close_history_page(cx);
+                        this.restore_studio_focus(window, cx);
                     }
                 } else if this.managing_workspaces {
                     this.close_manage_workspaces(cx);
+                    this.restore_studio_focus(window, cx);
                 } else if this.managing_settings {
                     if let Some(page) = this.settings_page.as_mut() {
                         if page.agents.confirming_clear_activity {
@@ -5205,184 +5986,241 @@ impl Render for StudioView {
                         }
                     }
                     this.close_settings_page(cx);
+                    this.restore_studio_focus(window, cx);
                 }
             }))
             .relative()
             .size_full()
-            .bg(palette.window_bg)
+            .bg(arc.frame_bg)
             .text_color(palette.text_primary)
             .flex()
             .flex_row()
             .overflow_hidden()
             .when(self.managing_workspaces, |el| {
-                el.child(self.render_manage_workspaces_page(active_space, palette, window, cx))
+                el.child(self.render_manage_workspaces_page(active_space, arc, palette, window, cx))
             })
             .when(!self.managing_workspaces && self.managing_settings, |el| {
                 el.when_some(self.settings_page.as_ref(), |el, page| {
-                    el.child(render_settings_page(
-                        page,
-                        self.state.theme,
-                        self.state.animations_enabled,
-                        self.state.check_for_updates,
-                        &self.update,
-                        self.store.db_path(),
-                        &self.catalog,
-                        &self.app_icon,
+                    el.child(
+                        v_flex()
+                            .size_full()
+                            .overflow_hidden()
+                            .child(render_app_title_bar(
+                                "settings",
+                                IconName::ArrowLeft,
+                                &self.app_icon,
+                                "Settings",
+                                arc,
+                                palette,
+                                window,
+                                cx,
+                                cx.listener(|this, _, _, cx| {
+                                    this.close_settings_page(cx);
+                                }),
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .mx(px(ARC_FRAME_INSET))
+                                    .mb(px(ARC_FRAME_INSET))
+                                    .rounded(px(ARC_CANVAS_RADIUS))
+                                    .bg(arc.canvas_bg)
+                                    .border_1()
+                                    .border_color(arc.canvas_border)
+                                    .shadow_sm()
+                                    .overflow_hidden()
+                                    .child(render_settings_page(
+                                        page,
+                                        self.state.theme,
+                                        self.state.animations_enabled,
+                                        self.state.check_for_updates,
+                                        &self.update,
+                                        self.store.db_path(),
+                                        &self.catalog,
+                                        &self.app_icon,
+                                        arc,
+                                        palette,
+                                        window,
+                                        cx,
+                                    )),
+                            ),
+                    )
+                })
+            })
+            .when(!self.managing_workspaces && !self.managing_settings, |el| {
+                el.when(self.state.rail_open, |el| {
+                    el.child(self.render_left_rail(
+                        None,
+                        active_space,
+                        active_tab,
+                        space_rt,
+                        arc,
                         palette,
                         window,
                         cx,
                     ))
                 })
-            })
-            .when(!self.managing_workspaces && !self.managing_settings, |el| {
-                el
-                    .when(self.state.rail_open, |el| {
-                        el.child(self.render_left_rail(
-                            None,
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(self.render_title_bar(
                             active_space,
                             active_tab,
                             space_rt,
+                            arc,
                             palette,
                             window,
                             cx,
                         ))
-                    })
-                    .when(self.state.schema_pane_open, |el| {
-                        el.child(self.render_schema_drawer(
-                            active_space,
-                            active_tab,
-                            space_rt,
-                            palette,
-                            cx,
-                        ))
-                    })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_hidden()
-                            .child(self.render_title_bar(palette, window, cx))
-                            .when_some(self.history_page.as_ref(), |col, page| {
-                                col.child(render_history_page(
-                                    page,
-                                    &self.state,
-                                    active_space,
-                                    palette,
-                                    cx,
-                                ))
-                            })
-                            .when(self.history_page.is_none(), |col| {
-                                col.child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_stretch()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .w_full()
-                                        .overflow_hidden()
-                                        .child(self.render_main_surface(
-                                            active_space,
-                                            active_tab,
-                                            space_rt,
-                                            tab_rt,
-                                            active_table_state.as_ref(),
-                                            palette,
-                                            window,
-                                            cx,
-                                        ))
-                                        .when(self.state.notes_pane_open, |row| {
-                                            let lang = self.active_editor_language();
-                                            row.child(render_notes_pane(
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .mr(px(ARC_FRAME_INSET))
+                                .mb(px(ARC_FRAME_INSET))
+                                .when(!self.state.rail_open, |frame| {
+                                    frame.ml(px(ARC_FRAME_INSET))
+                                })
+                                .rounded(px(ARC_CANVAS_RADIUS))
+                                .bg(arc.canvas_bg)
+                                .border_1()
+                                .border_color(arc.canvas_border)
+                                .shadow_sm()
+                                .overflow_hidden()
+                                .when_some(self.history_page.as_ref(), |col, page| {
+                                    col.child(render_history_page(
+                                        page,
+                                        &self.state,
+                                        active_space,
+                                        palette,
+                                        cx,
+                                    ))
+                                })
+                                .when(self.history_page.is_none(), |col| {
+                                    col.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_stretch()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .overflow_hidden()
+                                            .when(self.state.schema_pane_open, |row| {
+                                                row.child(self.render_schema_drawer(
+                                                    active_space,
+                                                    active_tab,
+                                                    space_rt,
+                                                    arc,
+                                                    palette,
+                                                    cx,
+                                                ))
+                                            })
+                                            .child(self.render_main_surface(
                                                 active_space,
                                                 active_tab,
-                                                &self.notes_by_tab,
-                                                self.notes_scope,
-                                                self.active_note_id.as_deref(),
-                                                lang.as_ref(),
+                                                space_rt,
+                                                tab_rt,
+                                                active_table_state.as_ref(),
+                                                arc,
                                                 palette,
+                                                window,
                                                 cx,
                                             ))
-                                        }),
-                                )
-                                .child(self.render_status_bar(
-                                    active_space,
-                                    active_tab,
-                                    space_rt,
-                                    tab_rt,
-                                    palette,
-                                    cx,
-                                ))
-                            }),
+                                            .when(self.state.notes_pane_open, |row| {
+                                                let lang = self.active_editor_language();
+                                                row.child(render_notes_pane(
+                                                    active_space,
+                                                    active_tab,
+                                                    &self.notes_by_tab,
+                                                    self.notes_scope,
+                                                    self.active_note_id.as_deref(),
+                                                    lang.as_ref(),
+                                                    palette,
+                                                    cx,
+                                                ))
+                                            }),
+                                    )
+                                    .child(self.render_status_bar(
+                                        active_space,
+                                        active_tab,
+                                        space_rt,
+                                        tab_rt,
+                                        arc,
+                                        palette,
+                                        cx,
+                                    ))
+                                }),
+                        ),
+                )
+                .when(!self.state.rail_open && !self.state.spaces.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .id("rail-peek-trigger")
+                            .absolute()
+                            .left_0()
+                            .top(px(ARC_COLLAPSED_CHROME_HEIGHT))
+                            .bottom_0()
+                            .w(px(RAIL_PEEK_TRIGGER_WIDTH))
+                            .on_hover(cx.listener(|this, &hovered, _, cx| {
+                                this.handle_rail_peek_trigger_hover(hovered, cx);
+                            }))
+                            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                                this.handle_rail_peek_trigger_move(cx);
+                            })),
                     )
-                    .when(!self.state.rail_open && !self.state.spaces.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .id("rail-peek-trigger")
-                                .absolute()
-                                .left_0()
-                                .top(TITLE_BAR_HEIGHT)
-                                .bottom_0()
-                                .w(px(RAIL_PEEK_TRIGGER_WIDTH))
-                                .on_hover(cx.listener(|this, &hovered, _, cx| {
-                                    this.handle_rail_peek_trigger_hover(hovered, cx);
-                                }))
-                                .on_mouse_move(cx.listener(|this, _, _, cx| {
-                                    this.handle_rail_peek_trigger_move(cx);
-                                })),
-                        )
-                    })
-                    .when_some(peek_render, |el, overlay| {
-                        el.child(self.render_left_rail(
-                            Some(overlay),
-                            active_space,
-                            active_tab,
-                            space_rt,
-                            palette,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(self.workspace_dropdown_open, |el| {
-                        el.child(self.render_workspace_flyout(
-                            active_space,
-                            space_rt,
-                            palette,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when(self.db_dropdown_open, |el| {
-                        el.child(self.render_db_flyout(
-                            active_space,
-                            active_tab,
-                            space_rt,
-                            palette,
-                            cx,
-                        ))
-                    })
-                    .when_some(self.rail_context_menu.clone(), |el, menu| {
-                        el.child(self.render_rail_context_menu(
-                            menu,
-                            active_space,
-                            palette,
-                            window,
-                            cx,
-                        ))
-                    })
-                    .when_some(self.grid_context_menu.clone(), |el, menu| {
-                        el.child(self.render_grid_context_menu(menu, palette, window, cx))
-                    })
-                    .when(self.db_palette_open, |el| {
-                        el.child(self.render_db_palette(
-                            active_space,
-                            active_tab,
-                            space_rt,
-                            palette,
-                            cx,
-                        ))
-                    })
+                })
+                .when_some(peek_render, |el, overlay| {
+                    el.child(self.render_left_rail(
+                        Some(overlay),
+                        active_space,
+                        active_tab,
+                        space_rt,
+                        arc,
+                        palette,
+                        window,
+                        cx,
+                    ))
+                })
+                .when(self.workspace_dropdown_open, |el| {
+                    el.child(self.render_workspace_flyout(
+                        active_space,
+                        space_rt,
+                        arc,
+                        palette,
+                        window,
+                        cx,
+                    ))
+                })
+                .when(self.db_dropdown_open, |el| {
+                    el.child(self.render_db_flyout(
+                        active_space,
+                        active_tab,
+                        space_rt,
+                        arc,
+                        palette,
+                        cx,
+                    ))
+                })
+                .when_some(self.rail_context_menu.clone(), |el, menu| {
+                    el.child(self.render_rail_context_menu(
+                        menu,
+                        active_space,
+                        palette,
+                        window,
+                        cx,
+                    ))
+                })
+                .when_some(self.grid_context_menu.clone(), |el, menu| {
+                    el.child(self.render_grid_context_menu(menu, palette, window, cx))
+                })
+            })
+            .when(self.db_palette_open, |el| {
+                el.child(self.render_db_palette(arc, palette, window, cx))
             })
             .when_some(self.save_review_modal.as_ref(), |el, modal| {
                 let space_color = active_space
@@ -5419,22 +6257,83 @@ impl Render for StudioView {
 }
 
 impl StudioView {
+    #[allow(clippy::too_many_arguments)]
     fn render_title_bar(
         &self,
+        active_space: Option<&SpaceState>,
+        active_tab: Option<&TabState>,
+        space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        render_app_title_bar(
-            "studio",
-            IconName::Menu,
+        let collapsed_context = (!self.state.rail_open).then(|| {
+            let space_name = active_space
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| "Workspace".into());
+            let active_db = active_tab
+                .and_then(|t| t.database.as_deref())
+                .or_else(|| active_space.and_then(|s| s.active_database.as_deref()))
+                .map(str::to_string);
+            let status_dot = match space_rt.connection_state() {
+                ConnectionState::Connected => palette.success,
+                ConnectionState::Connecting => palette.warning,
+                ConnectionState::Faulted => palette.danger,
+                ConnectionState::Disconnected => arc.chrome_text_muted,
+            };
+
+            h_flex()
+                .id("arc-collapsed-context-pill")
+                .h(px(26.0))
+                .px(px(10.0))
+                .ml(px(4.0))
+                .rounded(px(8.0))
+                .bg(arc.url_bar_bg)
+                .border_1()
+                .border_color(arc.url_bar_border)
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .hover(|s| s.bg(arc.url_bar_hover))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_rail(cx);
+                }))
+                .child(div().size(px(6.0)).rounded_full().bg(status_dot))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(arc.chrome_text)
+                        .child(space_name),
+                )
+                .when_some(active_db, |pill, db| {
+                    pill.child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(arc.chrome_text_muted)
+                            .child(format!("/ {db}")),
+                    )
+                })
+                .into_any_element()
+        });
+
+        render_arc_studio_top_chrome(
+            self.state.rail_open,
             &self.app_icon,
-            "Larik SQL Studio",
-            palette,
+            collapsed_context,
+            arc,
             window,
             cx,
             cx.listener(|this, _, _, cx| {
                 this.toggle_rail(cx);
+            }),
+            cx.listener(|this, _, window, cx| {
+                this.open_command_palette(CommandPaletteMode::Commands, window, cx);
             }),
         )
     }
@@ -5446,13 +6345,12 @@ impl StudioView {
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let space_color = active_space
-            .map(|s| parse_hex_color(&s.color))
-            .unwrap_or(palette.accent);
+        let space_color = arc.space_accent;
         let conn_state = space_rt.connection_state();
 
         let identity = active_space
@@ -5463,18 +6361,11 @@ impl StudioView {
             })
             .unwrap_or_default();
 
-        let (status_color, status_text) = match conn_state {
-            ConnectionState::Connected => (
-                palette.success,
-                if identity.is_empty() {
-                    "Connected".to_string()
-                } else {
-                    format!("Connected · {identity}")
-                },
-            ),
-            ConnectionState::Connecting => (palette.warning, "Connecting…".to_string()),
-            ConnectionState::Faulted => (palette.danger, "Failed".to_string()),
-            ConnectionState::Disconnected => (palette.text_muted, "Disconnected".to_string()),
+        let status_color = match conn_state {
+            ConnectionState::Connected => palette.success,
+            ConnectionState::Connecting => palette.warning,
+            ConnectionState::Faulted => palette.danger,
+            ConnectionState::Disconnected => arc.chrome_text_muted,
         };
 
         let space_name = active_space
@@ -5485,10 +6376,13 @@ impl StudioView {
             workspace_icon_name(active_space.and_then(|s| s.icon.as_deref()));
 
         let space_id_for_connect = active_space.map(|s| s.id.clone());
-        let has_archived = !self.state.archived_tabs.is_empty();
+        let space_id_for_header_power = space_id_for_connect.clone();
         let history_open = self.history_page.is_some();
+        let is_macos = cfg!(target_os = "macos");
+        let is_linux = cfg!(target_os = "linux");
 
         let ws_open = self.workspace_dropdown_open;
+        let db_open = self.db_dropdown_open;
         let schema_open = self.state.schema_pane_open;
 
         let rail_spaces: Vec<&SpaceState> = self
@@ -5535,18 +6429,21 @@ impl StudioView {
                 let mut panel = v_flex()
                     .id("rail-peek-overlay")
                     .absolute()
-                    .top(TITLE_BAR_HEIGHT)
+                    .top(px(ARC_COLLAPSED_CHROME_HEIGHT))
                     .bottom(px(RAIL_OVERLAY_INSET))
                     .left(px(RAIL_OVERLAY_INSET + offset_x))
-                    .w(px(252.0))
+                    .w(px(ARC_RAIL_WIDTH))
                     .rounded(px(RAIL_OVERLAY_RADIUS))
                     .overflow_hidden()
-                    .bg(palette.modal_bg)
+                    .bg(arc.frame_bg_solid)
                     .border_1()
-                    .border_color(palette.card_border)
-                    .shadow_2xl()
-                    .opacity(opacity)
+                    .border_color(arc.tab_active_border)
+                    .when(opacity >= 0.99, |el| el.shadow_md())
+                    .when(opacity < 0.99, |el| el.opacity(opacity))
                     .occlude()
+                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                        this.handle_space_swipe_scroll(event, window, cx);
+                    }))
                     .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
                     .on_hover(cx.listener(|this, &hovered, _, cx| {
                         this.handle_rail_peek_surface_hover(hovered, cx);
@@ -5563,280 +6460,405 @@ impl StudioView {
             }
             None => v_flex()
                 .id("rail-docked")
-                .w(px(252.0))
+                .w(px(ARC_RAIL_WIDTH))
                 .h_full()
                 .flex_shrink_0()
                 .bg(transparent_black())
-                .border_r_1()
-                .border_color(palette.hairline)
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    this.handle_space_swipe_scroll(event, window, cx);
+                }))
                 .when_some(rail_anim, |el, delta| {
                     el.left(px(-14.0 * (1.0 - delta)))
                         .opacity(0.2 + 0.8 * delta)
                 }),
         };
 
+        let current_db = active_tab
+            .and_then(|t| t.database.clone())
+            .or_else(|| active_space.and_then(|s| s.active_database.clone()));
+        let is_connected = conn_state == ConnectionState::Connected;
+        let has_databases = is_connected && !space_rt.databases.is_empty();
+        let url_bar_label = if is_connected {
+            current_db.unwrap_or_else(|| {
+                if identity.is_empty() {
+                    "Connected".to_string()
+                } else {
+                    identity.clone()
+                }
+            })
+        } else {
+            match conn_state {
+                ConnectionState::Connecting => "Connecting…".to_string(),
+                ConnectionState::Faulted => "Connection failed · Retry".to_string(),
+                _ => {
+                    if identity.is_empty() {
+                        "Connect to server…".to_string()
+                    } else {
+                        format!("Connect · {identity}")
+                    }
+                }
+            }
+        };
+
         container
             .child(
-                v_flex()
-                    .px_1p5()
-                    .pt_1p5()
+                h_flex()
+                    .h(px(36.0))
+                    .px(px(10.0))
+                    .when(overlay.is_none() && is_macos, |el| el.pl(px(74.0)))
+                    .items_center()
+                    .gap(px(4.0))
                     .child(
-                        h_flex()
-                            .id("rail-workspace-switcher")
-                            .h(px(34.0))
-                            .px_2p5()
-                            .rounded(px(6.0))
+                        div()
+                            .id("arc-rail-toggle")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .flex()
                             .items_center()
-                            .justify_between()
-                            .gap_2()
+                            .justify_center()
                             .cursor_pointer()
-                            .when(ws_open, |el| el.bg(palette.subtle_hover))
-                            .hover(|s| s.bg(palette.subtle_hover))
+                            .hover(|s| s.bg(arc.tab_hover_bg))
+                            .active(|s| s.bg(arc.dock_active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.workspace_dropdown_open = !this.workspace_dropdown_open;
-                                this.db_dropdown_open = false;
+                                this.toggle_rail(cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::PanelLeftClose)
+                                    .size(px(15.0))
+                                    .text_color(arc.chrome_text_secondary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("arc-rail-command-btn")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(arc.tab_hover_bg))
+                            .active(|s| s.bg(arc.dock_active_bg))
+                            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                window.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command_palette(CommandPaletteMode::Commands, window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Search)
+                                    .size(px(14.0))
+                                    .text_color(arc.chrome_text_secondary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("arc-rail-drag-spacer")
+                            .flex_1()
+                            .h_full()
+                            .when(overlay.is_none(), |d| {
+                                d.window_control_area(WindowControlArea::Drag)
+                                    .when(is_macos, |el| {
+                                        el.on_double_click(|_, window, _| {
+                                            window.titlebar_double_click()
+                                        })
+                                    })
+                                    .when(is_linux, |el| {
+                                        el.on_double_click(|_, window, _| window.zoom_window())
+                                    })
+                            }),
+                    ),
+            )
+            .child(
+                div().px(px(10.0)).pb(px(8.0)).pt(px(2.0)).child(
+                    h_flex()
+                        .id("rail-db-selector")
+                        .w_full()
+                        .h(px(34.0))
+                        .pl(px(10.0))
+                        .pr(px(6.0))
+                        .rounded(px(10.0))
+                        .bg(if db_open {
+                            arc.url_bar_hover
+                        } else {
+                            arc.url_bar_bg
+                        })
+                        .border_1()
+                        .border_color(arc.url_bar_border)
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(arc.url_bar_hover))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if has_databases {
+                                this.db_dropdown_open = !this.db_dropdown_open;
+                                this.workspace_dropdown_open = false;
                                 this.rail_context_menu = None;
-                                if this.workspace_dropdown_open {
+                                if this.db_dropdown_open {
                                     this.rail_peek.cancel_close_timer();
                                 } else {
                                     this.schedule_rail_peek_close_if_outside(cx);
                                 }
                                 cx.notify();
-                            }))
-                            .child(
-                                h_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .size(px(18.0))
-                                            .rounded(px(4.0))
-                                            .bg(palette.subtle_fill)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_size(px(10.0))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_secondary)
-                                            .child(match space_custom_icon {
-                                                Some(icon) => Icon::new(icon)
-                                                    .size(px(11.0))
-                                                    .text_color(palette.text_secondary)
-                                                    .into_any_element(),
-                                                None => space_initial.into_any_element(),
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_primary)
-                                            .truncate()
-                                            .child(space_name),
-                                    ),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronDown)
-                                    .size(px(11.0))
-                                    .text_color(palette.text_muted),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .px_3()
-                    .pt_1()
-                    .pb_1p5()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .size(px(5.5))
-                                    .rounded_full()
-                                    .bg(status_color),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(palette.text_muted)
-                                    .truncate()
-                                    .child(status_text),
-                            ),
-                    )
-                    .child(match conn_state {
-                        ConnectionState::Connected => div()
-                            .id("rail-disconnect")
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(palette.text_muted)
-                            .hover(|s| {
-                                s.bg(palette.subtle_hover).text_color(palette.text_primary)
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id) = space_id_for_connect.clone() {
-                                    this.disconnect_space(id, cx);
-                                }
-                            }))
-                            .child("Disconnect")
-                            .into_any_element(),
-                        ConnectionState::Connecting => div()
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(2.0))
-                            .text_size(px(11.0))
-                            .text_color(palette.text_muted)
-                            .child("Connecting…")
-                            .into_any_element(),
-                        _ => div()
-                            .id("rail-connect")
-                            .flex_shrink_0()
-                            .px_1p5()
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                            .text_color(palette.accent)
-                            .hover(|s| s.bg(palette.subtle_hover))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            } else if conn_state == ConnectionState::Disconnected
+                                || conn_state == ConnectionState::Faulted
+                            {
                                 if let Some(id) = space_id_for_connect.clone() {
                                     this.connect_space(id, cx);
                                 }
-                            }))
-                            .child("Connect")
-                            .into_any_element(),
-                    }),
+                            } else {
+                                this.workspace_dropdown_open = !this.workspace_dropdown_open;
+                                this.db_dropdown_open = false;
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .size(px(6.5))
+                                        .rounded_full()
+                                        .bg(status_color),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(if is_connected {
+                                            arc.chrome_text
+                                        } else {
+                                            arc.chrome_text_secondary
+                                        })
+                                        .truncate()
+                                        .child(url_bar_label),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(2.0))
+                                .when(is_connected, |row| {
+                                    row.child(
+                                        div()
+                                            .id("rail-schema-toggle")
+                                            .size(px(24.0))
+                                            .rounded(px(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .cursor_pointer()
+                                            .when(schema_open, |d| d.bg(arc.dock_active_bg))
+                                            .hover(|s| s.bg(arc.tab_hover_bg))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_schema_pane(cx);
+                                            }))
+                                            .child(
+                                                Icon::new(IconName::Table2)
+                                                    .size(px(13.0))
+                                                    .text_color(if schema_open {
+                                                        arc.space_accent
+                                                    } else {
+                                                        arc.chrome_text_muted
+                                                    }),
+                                            ),
+                                    )
+                                })
+                                .when(has_databases, |row| {
+                                    row.child(
+                                        div()
+                                            .w(px(18.0))
+                                            .h(px(24.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                Icon::new(IconName::ChevronDown)
+                                                    .size(px(11.5))
+                                                    .text_color(arc.chrome_text_muted),
+                                            ),
+                                    )
+                                })
+                                .when(!is_connected && conn_state != ConnectionState::Connecting, |row| {
+                                    row.child(
+                                        div()
+                                            .w(px(22.0))
+                                            .h(px(24.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                Icon::new(IconName::Power)
+                                                    .size(px(12.5))
+                                                    .text_color(arc.space_accent),
+                                            ),
+                                    )
+                                }),
+                        ),
+                ),
             )
             .when_some(space_rt.last_error.clone(), |el, err| {
                 el.child(
                     div()
-                        .mx_2p5()
-                        .mb_1p5()
-                        .px_2()
-                        .py_1p5()
-                        .rounded(px(6.0))
-                        .bg(palette.danger.opacity(0.14))
+                        .mx(px(10.0))
+                        .mb(px(6.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(10.0))
+                        .bg(palette.danger.opacity(0.16))
                         .border_1()
-                        .border_color(palette.danger.opacity(0.3))
+                        .border_color(palette.danger.opacity(0.32))
                         .text_xs()
                         .text_color(palette.danger)
                         .child(err),
                 )
             })
-            .when(
-                conn_state == ConnectionState::Connected && !space_rt.databases.is_empty(),
-                |el| {
-                    let current_db = active_tab
-                        .and_then(|t| t.database.clone())
-                        .or_else(|| active_space.and_then(|s| s.active_database.clone()))
-                        .unwrap_or_else(|| "Select database".into());
-                    let dropdown_open = self.db_dropdown_open;
-
-                    el.child(
-                        h_flex()
-                            .px_2()
-                            .pb_1()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .id("rail-db-selector")
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(px(30.0))
-                                    .px_2()
-                                    .rounded(px(6.0))
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_1p5()
-                                    .cursor_pointer()
-                                    .when(dropdown_open, |d| d.bg(palette.subtle_hover))
-                                    .hover(|s| s.bg(palette.subtle_hover))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.db_dropdown_open = !this.db_dropdown_open;
-                                        this.workspace_dropdown_open = false;
-                                        this.rail_context_menu = None;
-                                        if this.db_dropdown_open {
-                                            this.rail_peek.cancel_close_timer();
-                                        } else {
-                                            this.schedule_rail_peek_close_if_outside(cx);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        h_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .items_center()
-                                            .gap_1p5()
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .px_1()
-                                                    .py(px(1.0))
-                                                    .rounded(px(3.0))
-                                                    .bg(palette.subtle_fill)
-                                                    .text_size(px(8.5))
-                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                    .text_color(palette.text_muted)
-                                                    .child("DB"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                                    .text_color(palette.text_primary)
-                                                    .truncate()
-                                                    .child(current_db),
-                                            ),
-                                    )
-                                    .child(
-                                        Icon::new(IconName::ChevronDown)
-                                            .size(px(11.0))
-                                            .text_color(palette.text_muted),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("rail-schema-toggle")
-                                    .size(px(30.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(6.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .when(schema_open, |d| d.bg(palette.subtle_fill))
-                                    .hover(|s| s.bg(palette.subtle_hover))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_schema_pane(cx);
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::List)
-                                            .size(px(14.0))
-                                            .text_color(if schema_open {
-                                                palette.accent
-                                            } else {
-                                                palette.text_secondary
-                                            }),
-                                    ),
-                            ),
-                    )
-                },
+            .child(
+                div().px(px(10.0)).pb(px(4.0)).child(
+                    h_flex()
+                        .id("rail-workspace-switcher")
+                        .group("arc-space-header")
+                        .h(px(30.0))
+                        .px(px(8.0))
+                        .rounded(px(8.0))
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .when(ws_open, |el| el.bg(arc.tab_hover_bg))
+                        .hover(|s| s.bg(arc.tab_hover_bg))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.workspace_dropdown_open = !this.workspace_dropdown_open;
+                            this.db_dropdown_open = false;
+                            this.rail_context_menu = None;
+                            if this.workspace_dropdown_open {
+                                this.rail_peek.cancel_close_timer();
+                            } else {
+                                this.schedule_rail_peek_close_if_outside(cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .size(px(18.0))
+                                        .flex_shrink_0()
+                                        .rounded(px(5.0))
+                                        .bg(arc.tab_hover_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(10.0))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(arc.chrome_text_secondary)
+                                        .child(match space_custom_icon {
+                                            Some(icon) => Icon::new(icon)
+                                                .size(px(11.0))
+                                                .text_color(arc.chrome_text_secondary)
+                                                .into_any_element(),
+                                            None => space_initial.into_any_element(),
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(arc.chrome_text_secondary)
+                                        .truncate()
+                                        .child(space_name),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(4.0))
+                                .child(match conn_state {
+                                    ConnectionState::Connected => div()
+                                        .id("rail-disconnect")
+                                        .h(px(22.0))
+                                        .px(px(6.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(3.5))
+                                        .cursor_pointer()
+                                        .text_size(px(10.5))
+                                        .text_color(arc.chrome_text_muted)
+                                        .hover(|s| {
+                                            s.bg(palette.danger.opacity(0.16))
+                                                .text_color(palette.danger)
+                                        })
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(id) = space_id_for_header_power.clone() {
+                                                this.disconnect_space(id, cx);
+                                            }
+                                        }))
+                                        .child("Disconnect")
+                                        .into_any_element(),
+                                    ConnectionState::Connecting => div()
+                                        .px(px(4.0))
+                                        .text_size(px(10.5))
+                                        .text_color(arc.chrome_text_muted)
+                                        .child("Connecting…")
+                                        .into_any_element(),
+                                    _ => div()
+                                        .id("rail-connect")
+                                        .h(px(22.0))
+                                        .px(px(6.0))
+                                        .rounded(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .text_size(px(10.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(arc.space_accent)
+                                        .hover(|s| s.bg(arc.tab_hover_bg))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(id) = space_id_for_header_power.clone() {
+                                                this.connect_space(id, cx);
+                                            }
+                                        }))
+                                        .child("Connect")
+                                        .into_any_element(),
+                                })
+                                .child(
+                                    Icon::new(IconName::Ellipsis)
+                                        .size(px(13.0))
+                                        .text_color(arc.chrome_text_muted),
+                                ),
+                        ),
+                ),
             )
             .when_some(
                 active_space.filter(|space| {
@@ -5861,7 +6883,7 @@ impl StudioView {
                                 &space.id,
                                 group,
                                 members.len(),
-                                space_color,
+                                arc,
                                 palette,
                                 cx,
                             )
@@ -5876,7 +6898,7 @@ impl StudioView {
                                         active_tab.is_some_and(|a| a.id == tab.id),
                                         true,
                                         true,
-                                        space_color,
+                                        arc,
                                         palette,
                                         window,
                                         cx,
@@ -5897,7 +6919,7 @@ impl StudioView {
                                 active_tab.is_some_and(|a| a.id == tab.id),
                                 false,
                                 true,
-                                space_color,
+                                arc,
                                 palette,
                                 window,
                                 cx,
@@ -5906,64 +6928,55 @@ impl StudioView {
                     }
 
                     el.child(
-                        v_flex()
-                            .pt_1()
-                            .child(
-                                div()
-                                    .id("rail-pinned-scroll")
-                                    .max_h(px(220.0))
-                                    .overflow_y_scroll()
-                                    .px_1p5()
-                                    .child(
-                                        v_flex()
-                                            .gap_0p5()
-                                            .when_some(space_rail_anim, |list, (delta, dir)| {
-                                                list.left(px(dir * 10.0 * (1.0 - delta)))
-                                                    .opacity(0.3 + 0.7 * delta)
-                                            })
-                                            .children(pinned_rows)
-                                            .child(
-                                                div()
-                                                    .id("rail-pinned-loose-drop")
-                                                    .h(px(10.0))
-                                                    .w_full()
-                                                    .rounded(px(4.0))
-                                                    .drag_over::<DraggedQueryTab>(
-                                                        move |style, dragged, _, _| {
-                                                            if dragged.space_id == space_id_pinned_over
-                                                            {
-                                                                style
-                                                                    .border_t_2()
-                                                                    .border_color(space_color)
-                                                                    .bg(palette.accent_soft)
-                                                            } else {
-                                                                style
-                                                            }
-                                                        },
-                                                    )
-                                                    .on_drop(cx.listener(
-                                                        move |this, dragged: &DraggedQueryTab, _, cx| {
-                                                            if dragged.space_id == space_id_pinned_drop
-                                                            {
-                                                                this.drop_tab_to_loose(
-                                                                    &dragged.tab_id,
-                                                                    true,
-                                                                    false,
-                                                                    cx,
-                                                                );
-                                                            }
-                                                        },
-                                                    )),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .h(px(1.0))
-                                    .mx_3()
-                                    .mt_1()
-                                    .bg(palette.hairline_subtle),
-                            ),
+                        v_flex().pt(px(2.0)).child(
+                            div()
+                                .id("rail-pinned-scroll")
+                                .max_h(px(220.0))
+                                .overflow_y_scroll()
+                                .px(px(10.0))
+                                .child(
+                                    v_flex()
+                                        .gap(px(2.0))
+                                        .when_some(space_rail_anim, |list, (delta, dir)| {
+                                            list.left(px(dir * 10.0 * (1.0 - delta)))
+                                                .opacity(0.3 + 0.7 * delta)
+                                        })
+                                        .children(pinned_rows)
+                                        .child(
+                                            div()
+                                                .id("rail-pinned-loose-drop")
+                                                .h(px(10.0))
+                                                .w_full()
+                                                .rounded(px(6.0))
+                                                .drag_over::<DraggedQueryTab>(
+                                                    move |style, dragged, _, _| {
+                                                        if dragged.space_id == space_id_pinned_over
+                                                        {
+                                                            style
+                                                                .border_t_2()
+                                                                .border_color(space_color)
+                                                                .bg(arc.space_accent_soft)
+                                                        } else {
+                                                            style
+                                                        }
+                                                    },
+                                                )
+                                                .on_drop(cx.listener(
+                                                    move |this, dragged: &DraggedQueryTab, _, cx| {
+                                                        if dragged.space_id == space_id_pinned_drop
+                                                        {
+                                                            this.drop_tab_to_loose(
+                                                                &dragged.tab_id,
+                                                                true,
+                                                                false,
+                                                                cx,
+                                                            );
+                                                        }
+                                                    },
+                                                )),
+                                        ),
+                                ),
+                        ),
                     )
                 },
             )
@@ -5982,12 +6995,10 @@ impl StudioView {
 
                 h_flex()
                     .id("rail-tabs-header")
-                    .pl_3p5()
-                    .pr_2p5()
-                    .pt_2()
-                    .pb_1()
+                    .px(px(14.0))
+                    .py(px(6.0))
                     .items_center()
-                    .justify_between()
+                    .gap(px(8.0))
                     .drag_over::<DraggedQueryTab>(move |style, dragged, _, _| {
                         if !space_id_hdr_over.is_empty() && dragged.space_id == space_id_hdr_over {
                             style.border_b_2().border_color(space_color)
@@ -6000,116 +7011,92 @@ impl StudioView {
                             this.drop_tab_to_loose(&dragged.tab_id, false, true, cx);
                         }
                     }))
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .child("TABS"),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_1()
-                            .when(can_undo_grouping, |row| {
-                                row.child(
-                                    h_flex()
-                                        .id("rail-undo-grouping")
-                                        .h(px(22.0))
-                                        .px_1p5()
-                                        .rounded(px(5.0))
-                                        .items_center()
-                                        .gap_1()
-                                        .cursor_pointer()
-                                        .bg(palette.subtle_fill)
-                                        .hover(|s| s.bg(palette.subtle_hover))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.undo_grouping(cx);
-                                        }))
-                                        .child(
-                                            Icon::new(IconName::Undo2)
-                                                .size(px(10.5))
-                                                .text_color(palette.accent),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                .text_color(palette.text_primary)
-                                                .child("Undo"),
-                                        ),
-                                )
-                            })
-                            .when(can_group_by_db, |row| {
-                                row.child(
-                                    Button::new("rail-group-by-db")
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Layers)
-                                        .tooltip("Group tabs by database")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.group_tabs_by_database(cx);
-                                        })),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id("toggle-archive-icon")
-                                    .relative()
-                                    .size(px(24.0))
-                                    .rounded(px(5.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .when(history_open, |d| d.bg(palette.subtle_fill))
-                                    .hover(|s| s.bg(palette.subtle_hover))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_history_archive_page(window, cx);
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::RotateCcw)
-                                            .size(px(12.5))
-                                            .text_color(if history_open {
-                                                palette.accent
-                                            } else {
-                                                palette.text_muted
-                                            }),
+                    .child(div().flex_1().h(px(1.0)).bg(arc.chrome_divider))
+                    .when(can_undo_grouping || can_group_by_db, |row| {
+                        row.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when(can_undo_grouping, |actions| {
+                                    actions.child(
+                                        h_flex()
+                                            .id("rail-undo-grouping")
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(arc.tab_hover_bg)
+                                            .hover(|s| s.bg(arc.dock_active_bg))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.undo_grouping(cx);
+                                            }))
+                                            .child(
+                                                Icon::new(IconName::Undo2)
+                                                    .size(px(10.0))
+                                                    .text_color(arc.space_accent),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(10.5))
+                                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                    .text_color(arc.chrome_text)
+                                                    .child("Undo"),
+                                            ),
                                     )
-                                    .when(has_archived, |d| {
-                                        d.child(
-                                            div()
-                                                .absolute()
-                                                .top(px(3.0))
-                                                .right(px(3.0))
-                                                .size(px(5.0))
-                                                .rounded_full()
-                                                .bg(palette.accent),
-                                        )
-                                    }),
-                            ),
-                    )
+                                })
+                                .when(can_group_by_db, |actions| {
+                                    actions.child(
+                                        h_flex()
+                                            .id("rail-group-by-db")
+                                            .h(px(20.0))
+                                            .px(px(6.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .cursor_pointer()
+                                            .text_size(px(10.5))
+                                            .text_color(arc.chrome_text_muted)
+                                            .hover(|s| {
+                                                s.bg(arc.tab_hover_bg).text_color(arc.chrome_text)
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.group_tabs_by_database(cx);
+                                            }))
+                                            .child(
+                                                Icon::new(IconName::Layers)
+                                                    .size(px(10.5))
+                                                    .text_color(arc.chrome_text_muted),
+                                            )
+                                            .child("Tidy"),
+                                    )
+                                }),
+                        )
+                    })
             })
             .child({
                 let space_id_new_over = active_space.map(|s| s.id.clone()).unwrap_or_default();
                 let space_id_new_drop = space_id_new_over.clone();
                 h_flex()
                     .id("rail-new-query-row")
-                    .h(px(34.0))
-                    .mx_1p5()
-                    .mb_1()
-                    .px_2p5()
-                    .rounded(px(6.0))
+                    .group("arc-new-tab")
+                    .h(px(36.0))
+                    .mx(px(10.0))
+                    .mb(px(2.0))
+                    .px(px(10.0))
+                    .rounded(px(10.0))
                     .items_center()
                     .justify_between()
                     .cursor_pointer()
-                    .hover(|s| s.bg(palette.subtle_hover))
+                    .hover(|s| s.bg(arc.tab_hover_bg))
                     .drag_over::<DraggedQueryTab>(move |style, dragged, _, _| {
                         if !space_id_new_over.is_empty() && dragged.space_id == space_id_new_over {
                             style
                                 .border_b_2()
                                 .border_color(space_color)
-                                .bg(palette.subtle_hover)
+                                .bg(arc.tab_hover_bg)
                         } else {
                             style
                         }
@@ -6125,23 +7112,26 @@ impl StudioView {
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_2()
+                            .gap(px(9.0))
                             .child(
                                 Icon::new(IconName::Plus)
-                                    .size(px(13.0))
-                                    .text_color(palette.text_secondary),
+                                    .size(px(14.5))
+                                    .text_color(arc.chrome_text_muted),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(palette.text_primary)
-                                    .child("New tab"),
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                    .text_color(arc.chrome_text_secondary)
+                                    .child("New Tab"),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(10.5))
-                            .text_color(palette.text_muted)
+                            .text_color(arc.chrome_text_muted)
+                            .opacity(0.0)
+                            .group_hover("arc-new-tab", |s| s.opacity(1.0))
                             .child("Ctrl+T"),
                     )
             })
@@ -6164,7 +7154,7 @@ impl StudioView {
                                 &space.id,
                                 group,
                                 members.len(),
-                                space_color,
+                                arc,
                                 palette,
                                 cx,
                             )
@@ -6179,7 +7169,7 @@ impl StudioView {
                                         active_tab.is_some_and(|a| a.id == tab.id),
                                         true,
                                         false,
-                                        space_color,
+                                        arc,
                                         palette,
                                         window,
                                         cx,
@@ -6200,7 +7190,7 @@ impl StudioView {
                                 active_tab.is_some_and(|a| a.id == tab.id),
                                 false,
                                 false,
-                                space_color,
+                                arc,
                                 palette,
                                 window,
                                 cx,
@@ -6214,12 +7204,12 @@ impl StudioView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px_1p5()
-                    .pb_2()
+                    .px(px(10.0))
+                    .pb(px(8.0))
                     .child(
                         v_flex()
                             .min_h_full()
-                            .gap_1()
+                            .gap(px(2.0))
                             .when_some(space_rail_anim, |list, (delta, dir)| {
                                 list.left(px(dir * 10.0 * (1.0 - delta)))
                                     .opacity(0.3 + 0.7 * delta)
@@ -6231,7 +7221,7 @@ impl StudioView {
                                     .flex_1()
                                     .min_h(px(52.0))
                                     .w_full()
-                                    .rounded(px(6.0))
+                                    .rounded(px(10.0))
                                     .drag_over::<DraggedQueryTab>(move |style, dragged, _, _| {
                                         if !space_id_drop_over.is_empty()
                                             && dragged.space_id == space_id_drop_over
@@ -6239,7 +7229,7 @@ impl StudioView {
                                             style
                                                 .border_t_2()
                                                 .border_color(space_color)
-                                                .bg(palette.subtle_hover.opacity(0.6))
+                                                .bg(arc.tab_hover_bg)
                                         } else {
                                             style
                                         }
@@ -6263,29 +7253,28 @@ impl StudioView {
             })
             .child(
                 h_flex()
-                    .h(px(40.0))
-                    .px_2p5()
-                    .border_t_1()
-                    .border_color(palette.hairline_subtle)
+                    .h(px(44.0))
+                    .px(px(10.0))
                     .items_center()
                     .justify_between()
                     .child(
                         div()
                             .id("footer-settings-btn")
                             .size(px(28.0))
-                            .rounded(px(5.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .hover(|s| s.bg(palette.subtle_hover))
+                            .hover(|s| s.bg(arc.tab_hover_bg))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_settings_page(window, cx);
                             }))
                             .child(
                                 Icon::new(IconName::Settings)
-                                    .size(px(13.5))
-                                    .text_color(palette.text_muted),
+                                    .size(px(14.0))
+                                    .text_color(arc.chrome_text_muted),
                             ),
                     )
                     .child(
@@ -6293,19 +7282,19 @@ impl StudioView {
                             .flex_1()
                             .justify_center()
                             .items_center()
-                            .gap_1()
+                            .gap(px(4.0))
                             .when(can_page_left, |el| {
                                 el.child(
                                     div()
                                         .id("footer-spaces-prev")
-                                        .w(px(20.0))
-                                        .h(px(24.0))
-                                        .rounded(px(5.0))
+                                        .w(px(18.0))
+                                        .h(px(26.0))
+                                        .rounded(px(6.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(palette.subtle_hover))
+                                        .hover(|s| s.bg(arc.tab_hover_bg))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.footer_space_offset =
                                                 this.footer_space_offset.saturating_sub(1);
@@ -6314,67 +7303,121 @@ impl StudioView {
                                         .child(
                                             Icon::new(IconName::ChevronLeft)
                                                 .size(px(12.0))
-                                                .text_color(palette.text_muted),
+                                                .text_color(arc.chrome_text_muted),
                                         ),
                                 )
                             })
                             .children(rail_spaces[footer_start..footer_end].iter().map(|space| {
                                 let is_active = active_space.is_some_and(|a| a.id == space.id);
                                 let sid = space.id.clone();
+                                let sid_drag = space.id.clone();
+                                let sid_over = space.id.clone();
+                                let sid_drop = space.id.clone();
                                 let initial = workspace_monogram(&space.name);
                                 let custom_icon = workspace_icon_name(space.icon.as_deref());
+                                let dot_color = parse_hex_color(&space.color);
+                                let from_index = self
+                                    .state
+                                    .spaces
+                                    .iter()
+                                    .position(|s| s.id == space.id)
+                                    .unwrap_or(0);
+                                let drag_payload = DraggedWorkspace {
+                                    space_id: sid_drag,
+                                    name: SharedString::from(space.name.clone()),
+                                    accent: dot_color,
+                                    from_index,
+                                };
                                 let fg = if is_active {
-                                    palette.text_primary
+                                    arc.chrome_text
                                 } else {
-                                    palette.text_muted
+                                    arc.chrome_text_muted
                                 };
 
                                 div()
                                     .id(SharedString::from(format!("space-chip-{sid}")))
-                                    .w(px(26.0))
-                                    .h(px(24.0))
-                                    .rounded(px(6.0))
+                                    .relative()
+                                    .size(px(28.0))
+                                    .rounded(px(8.0))
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(px(11.0))
+                                    .text_size(px(11.5))
                                     .when(is_active, |el| {
-                                        el.bg(palette.chip_active_bg)
+                                        el.bg(arc.dock_active_bg)
                                             .border_1()
-                                            .border_color(palette.card_border)
+                                            .border_color(arc.tab_active_border)
                                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                            .text_color(palette.text_primary)
+                                            .text_color(arc.chrome_text)
                                     })
                                     .when(!is_active, |el| {
-                                        el.text_color(palette.text_muted).hover(|s| {
-                                            s.bg(palette.subtle_hover)
-                                                .text_color(palette.text_primary)
+                                        el.text_color(arc.chrome_text_muted).hover(|s| {
+                                            s.bg(arc.dock_hover_bg).text_color(arc.chrome_text)
                                         })
                                     })
+                                    .on_drag(drag_payload, move |dragged, _, _, cx| {
+                                        cx.new(|_| DragGhostView {
+                                            label: dragged.name.clone(),
+                                            accent: dragged.accent,
+                                            bg: palette.modal_bg,
+                                            border: palette.card_border,
+                                            text: palette.text_primary,
+                                        })
+                                    })
+                                    .drag_over::<DraggedWorkspace>(move |style, dragged, _, _| {
+                                        if dragged.space_id != sid_over {
+                                            style
+                                                .border_l_2()
+                                                .border_color(dot_color)
+                                                .bg(arc.dock_hover_bg)
+                                        } else {
+                                            style
+                                        }
+                                    })
+                                    .on_drop(cx.listener(
+                                        move |this, dragged: &DraggedWorkspace, _, cx| {
+                                            if dragged.space_id != sid_drop
+                                                && this.state.reorder_space(&dragged.space_id, &sid_drop)
+                                            {
+                                                this.ensure_active_space_in_footer_window();
+                                                this.persist(cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.switch_space(sid.clone(), window, cx);
                                     }))
                                     .child(match custom_icon {
                                         Some(icon) => Icon::new(icon)
-                                            .size(px(12.0))
+                                            .size(px(13.0))
                                             .text_color(fg)
                                             .into_any_element(),
                                         None => initial.into_any_element(),
                                     })
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .bottom(px(2.0))
+                                            .size(px(4.0))
+                                            .rounded_full()
+                                            .bg(dot_color)
+                                            .opacity(if is_active { 1.0 } else { 0.6 }),
+                                    )
                             }))
                             .when(can_page_right, |el| {
                                 el.child(
                                     div()
                                         .id("footer-spaces-next")
-                                        .w(px(20.0))
-                                        .h(px(24.0))
-                                        .rounded(px(5.0))
+                                        .w(px(18.0))
+                                        .h(px(26.0))
+                                        .rounded(px(6.0))
                                         .flex()
                                         .items_center()
                                         .justify_center()
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(palette.subtle_hover))
+                                        .hover(|s| s.bg(arc.tab_hover_bg))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.footer_space_offset =
                                                 this.footer_space_offset.saturating_add(1);
@@ -6383,12 +7426,36 @@ impl StudioView {
                                         .child(
                                             Icon::new(IconName::ChevronRight)
                                                 .size(px(12.0))
-                                                .text_color(palette.text_muted),
+                                                .text_color(arc.chrome_text_muted),
                                         ),
                                 )
                             }),
                     )
-                    .child(div().w(px(28.0)).flex_shrink_0()),
+                    .child(
+                        div()
+                            .id("toggle-archive-icon")
+                            .size(px(28.0))
+                            .flex_shrink_0()
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .when(history_open, |d| d.bg(arc.dock_active_bg))
+                            .hover(|s| s.bg(arc.tab_hover_bg))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_history_archive_page(window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Clock)
+                                    .size(px(14.0))
+                                    .text_color(if history_open {
+                                        arc.chrome_text
+                                    } else {
+                                        arc.chrome_text_muted
+                                    }),
+                            ),
+                    ),
             )
     }
 
@@ -6396,8 +7463,9 @@ impl StudioView {
         &self,
         active_space: Option<&SpaceState>,
         space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
-        window: &Window,
+        _window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let conn_state = space_rt.connection_state();
@@ -6426,23 +7494,18 @@ impl StudioView {
             })
             .unwrap_or_else(|| "Disconnected".into());
 
-        let is_dark = StudioPalette::resolve_is_dark(self.state.theme, Some(window));
-        let active_pill_bg = if is_dark {
-            hsla(162.0 / 360.0, 0.40, 0.36, 0.52)
-        } else {
-            palette.accent_soft
-        };
+        let active_pill_bg = arc.space_accent_soft;
 
         let peeking = self.is_rail_peeking();
         let card_top = if peeking {
-            44.0 + f32::from(TITLE_BAR_HEIGHT)
+            116.0 + ARC_COLLAPSED_CHROME_HEIGHT
         } else {
-            44.0
+            116.0
         };
         let card_left = if peeking {
-            8.0 + RAIL_OVERLAY_INSET
+            10.0 + RAIL_OVERLAY_INSET
         } else {
-            8.0
+            10.0
         };
 
         div()
@@ -6464,13 +7527,13 @@ impl StudioView {
                     .top(px(card_top))
                     .left(px(card_left))
                     .w(px(286.0))
-                    .p_3()
-                    .rounded(px(10.0))
-                    .bg(palette.modal_bg)
+                    .p(px(10.0))
+                    .rounded(px(14.0))
+                    .bg(arc.palette_bg)
                     .border_1()
-                    .border_color(palette.card_border)
+                    .border_color(arc.palette_border)
                     .shadow_2xl()
-                    .gap_1p5()
+                    .gap(px(4.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -6562,11 +7625,7 @@ impl StudioView {
                                 let sid = space.id.clone();
                                 let initial = workspace_monogram(&space.name);
                                 let custom_icon = workspace_icon_name(space.icon.as_deref());
-                                let badge_fg = if is_active {
-                                    palette.text_primary
-                                } else {
-                                    palette.text_secondary
-                                };
+                                let space_swatch = parse_hex_color(&space.color);
                                 let provider_label = self
                                     .catalog
                                     .find(&space.profile.provider_id)
@@ -6577,8 +7636,8 @@ impl StudioView {
                                     h_flex()
                                         .id(SharedString::from(format!("ws-flyout-item-{sid}")))
                                         .h(px(38.0))
-                                        .px_2p5()
-                                        .rounded(px(8.0))
+                                        .px(px(10.0))
+                                        .rounded(px(10.0))
                                         .items_center()
                                         .justify_between()
                                         .gap_2()
@@ -6586,10 +7645,10 @@ impl StudioView {
                                         .when(is_active, |d| {
                                             d.bg(active_pill_bg)
                                                 .border_1()
-                                                .border_color(palette.card_border)
+                                                .border_color(arc.space_accent.opacity(0.24))
                                         })
                                         .when(!is_active, |d| {
-                                            d.hover(|s| s.bg(palette.subtle_hover))
+                                            d.hover(|s| s.bg(arc.palette_surface))
                                         })
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.switch_space(sid.clone(), window, cx);
@@ -6599,24 +7658,23 @@ impl StudioView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .items_center()
-                                                .gap_2p5()
+                                                .gap(px(9.0))
                                                 .child(
                                                     div()
-                                                        .w(px(16.0))
+                                                        .size(px(22.0))
+                                                        .flex_shrink_0()
+                                                        .rounded(px(7.0))
+                                                        .bg(space_swatch.opacity(0.20))
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
                                                         .text_size(px(11.0))
-                                                        .font_weight(if is_active {
-                                                            gpui_kit::FontWeight::BOLD
-                                                        } else {
-                                                            gpui_kit::FontWeight::SEMIBOLD
-                                                        })
-                                                        .text_color(badge_fg)
+                                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                        .text_color(space_swatch)
                                                         .child(match custom_icon {
                                                             Some(icon) => Icon::new(icon)
-                                                                .size(px(12.5))
-                                                                .text_color(badge_fg)
+                                                                .size(px(12.0))
+                                                                .text_color(space_swatch)
                                                                 .into_any_element(),
                                                             None => initial.into_any_element(),
                                                         }),
@@ -6641,11 +7699,10 @@ impl StudioView {
                                                 .gap_2()
                                                 .child(
                                                     div()
-                                                        .px_2()
+                                                        .px(px(6.0))
                                                         .py(px(2.0))
-                                                        .rounded(px(4.0))
-                                                        .border_1()
-                                                        .border_color(palette.hairline)
+                                                        .rounded(px(5.0))
+                                                        .bg(arc.palette_surface)
                                                         .text_size(px(10.5))
                                                         .text_color(palette.text_secondary)
                                                         .child(provider_label),
@@ -6654,7 +7711,7 @@ impl StudioView {
                                                     el.child(
                                                         Icon::new(IconName::Check)
                                                             .size(px(13.0))
-                                                            .text_color(palette.accent),
+                                                            .text_color(arc.space_accent),
                                                     )
                                                 }),
                                         ),
@@ -6757,6 +7814,7 @@ impl StudioView {
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -6766,14 +7824,14 @@ impl StudioView {
 
         let peeking = self.is_rail_peeking();
         let card_top = if peeking {
-            108.0 + f32::from(TITLE_BAR_HEIGHT)
+            78.0 + ARC_COLLAPSED_CHROME_HEIGHT
         } else {
-            108.0
+            78.0
         };
         let card_left = if peeking {
-            8.0 + RAIL_OVERLAY_INSET
+            10.0 + RAIL_OVERLAY_INSET
         } else {
-            8.0
+            10.0
         };
 
         div()
@@ -6794,16 +7852,16 @@ impl StudioView {
                     .absolute()
                     .top(px(card_top))
                     .left(px(card_left))
-                    .w(px(236.0))
-                    .max_h(px(260.0))
+                    .w(px(ARC_RAIL_WIDTH - 20.0))
+                    .max_h(px(280.0))
                     .overflow_y_scroll()
-                    .p_1p5()
-                    .rounded(px(8.0))
-                    .bg(palette.modal_bg)
+                    .p(px(6.0))
+                    .rounded(px(12.0))
+                    .bg(arc.palette_bg)
                     .border_1()
-                    .border_color(palette.card_border)
+                    .border_color(arc.palette_border)
                     .shadow_2xl()
-                    .gap_0p5()
+                    .gap(px(2.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -6814,21 +7872,21 @@ impl StudioView {
                         let accessible = db.is_accessible;
                         h_flex()
                             .id(SharedString::from(format!("db-opt-{db_name}")))
-                            .px_2()
-                            .py_1p5()
-                            .rounded(px(5.0))
+                            .h(px(32.0))
+                            .px(px(10.0))
+                            .rounded(px(8.0))
                             .items_center()
                             .justify_between()
-                            .text_xs()
+                            .text_size(px(12.5))
                             .when(accessible, |d| {
                                 d.cursor_pointer()
-                                    .hover(|s| s.bg(palette.subtle_hover))
+                                    .hover(|s| s.bg(arc.palette_surface))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.select_database(db_name.clone(), window, cx);
                                     }))
                             })
                             .when(is_selected, |d| {
-                                d.bg(palette.accent_soft)
+                                d.bg(arc.space_accent_soft)
                                     .text_color(palette.text_primary)
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             })
@@ -6843,8 +7901,8 @@ impl StudioView {
                             .when(is_selected, |d| {
                                 d.child(
                                     Icon::new(IconName::Check)
-                                        .size(px(11.5))
-                                        .text_color(palette.accent),
+                                        .size(px(12.5))
+                                        .text_color(arc.space_accent),
                                 )
                             })
                     })),
@@ -6937,6 +7995,54 @@ impl StudioView {
                     }))
                     .into_any_element(),
                 );
+
+                let tid_popout = tab.id.clone();
+                let tab_popped_out = self.is_tab_popped_out(&tab.id);
+                if tab_popped_out {
+                    let tid_focus = tid_popout.clone();
+                    items.push(
+                        make_row(
+                            "ctx-tab-focus-popout".into(),
+                            IconName::SquareArrowOutUpRight,
+                            "Focus popped-out window".into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.rail_context_menu = None;
+                            this.focus_popout_tab(&tid_focus, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                    items.push(
+                        make_row(
+                            "ctx-tab-dock-back".into(),
+                            IconName::SquareArrowDownLeft,
+                            "Dock tab back".into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.rail_context_menu = None;
+                            this.dock_popout_tab(&tid_popout, cx);
+                        }))
+                        .into_any_element(),
+                    );
+                } else {
+                    items.push(
+                        make_row(
+                            "ctx-tab-popout".into(),
+                            IconName::SquareArrowOutUpRight,
+                            "Pop out tab".into(),
+                            false,
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.pop_out_tab(tid_popout.clone(), cx);
+                        }))
+                        .into_any_element(),
+                    );
+                }
 
                 let tid_new_group = tab.id.clone();
                 let new_group_label = if tab.is_pinned || parent_pinned {
@@ -7241,6 +8347,7 @@ impl StudioView {
     fn render_manage_workspaces_page(
         &self,
         active_space: Option<&SpaceState>,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &Window,
         cx: &mut Context<Self>,
@@ -7281,6 +8388,7 @@ impl StudioView {
                 IconName::ArrowLeft,
                 &self.app_icon,
                 "Workspaces",
+                arc,
                 palette,
                 window,
                 cx,
@@ -7292,11 +8400,18 @@ impl StudioView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .w_full()
+                    .mx(px(ARC_FRAME_INSET))
+                    .mb(px(ARC_FRAME_INSET))
+                    .rounded(px(ARC_CANVAS_RADIUS))
+                    .bg(arc.canvas_bg)
+                    .border_1()
+                    .border_color(arc.canvas_border)
+                    .shadow_sm()
+                    .overflow_hidden()
                     .flex()
                     .justify_center()
                     .px_8()
-                    .pt_4()
+                    .pt_5()
                     .pb_6()
                     .child(
                         v_flex()
@@ -7794,10 +8909,11 @@ impl StudioView {
         space_id: &str,
         group: &TabGroupState,
         member_count: usize,
-        space_color: gpui_kit::Hsla,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let space_color = arc.space_accent;
         let space_id_over = space_id.to_string();
         let space_id_drop = space_id.to_string();
         let group_id_click = group.id.clone();
@@ -7812,37 +8928,33 @@ impl StudioView {
             .as_deref()
             .map(parse_hex_color)
             .unwrap_or(space_color);
-        let folder_icon = if is_pinned {
-            if is_expanded {
-                IconName::FolderOpen
-            } else {
-                IconName::Folder
-            }
+        let folder_icon = if is_expanded {
+            IconName::FolderOpen
         } else {
-            IconName::Layers
+            IconName::Folder
         };
         let folder_color = if is_pinned {
             group_accent
         } else {
-            palette.text_secondary
+            arc.chrome_text_secondary
         };
 
         h_flex()
             .id(SharedString::from(format!("group-row-{}", group.id)))
             .group("group-row")
-            .px_2()
-            .py(px(5.0))
-            .rounded(px(6.0))
+            .h(px(36.0))
+            .px(px(10.0))
+            .rounded(px(10.0))
             .items_center()
-            .gap_1p5()
+            .gap(px(8.0))
             .cursor_pointer()
-            .hover(|s| s.bg(palette.subtle_hover))
+            .hover(|s| s.bg(arc.tab_hover_bg))
             .drag_over::<DraggedQueryTab>(move |style, dragged, _, _| {
                 if dragged.space_id == space_id_over {
                     style
                         .border_1()
                         .border_color(space_color)
-                        .bg(palette.accent_soft)
+                        .bg(arc.space_accent_soft)
                 } else {
                     style
                 }
@@ -7867,17 +8979,8 @@ impl StudioView {
                 }
             }))
             .child(
-                Icon::new(if is_expanded {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(px(11.0))
-                .text_color(palette.text_muted),
-            )
-            .child(
                 Icon::new(folder_icon)
-                    .size(px(12.5))
+                    .size(px(14.5))
                     .text_color(folder_color),
             )
             .child(if is_renaming {
@@ -7895,9 +8998,9 @@ impl StudioView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .font_weight(gpui_kit::FontWeight::MEDIUM)
-                    .text_color(palette.text_primary)
+                    .text_color(arc.chrome_text_secondary)
                     .truncate()
                     .child(group.name.clone())
                     .into_any_element()
@@ -7905,10 +9008,11 @@ impl StudioView {
             .when(!is_renaming, |el| {
                 el.child(
                     div()
-                        .px_1()
-                        .rounded(px(4.0))
-                        .text_size(px(10.0))
-                        .text_color(palette.text_muted)
+                        .px(px(5.0))
+                        .py(px(1.0))
+                        .rounded(px(5.0))
+                        .text_size(px(10.5))
+                        .text_color(arc.chrome_text_muted)
                         .child(member_count.to_string()),
                 )
             })
@@ -7916,13 +9020,13 @@ impl StudioView {
                 el.child(
                     div()
                         .id(SharedString::from(format!("pin-group-{}", group.id)))
-                        .size(px(20.0))
+                        .size(px(22.0))
                         .flex_shrink_0()
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|s| s.bg(palette.subtle_hover))
+                        .hover(|s| s.bg(arc.tab_hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -7935,6 +9039,18 @@ impl StudioView {
                         ),
                 )
             })
+            .when(!is_renaming, |el| {
+                let _ = palette;
+                el.child(
+                    Icon::new(if is_expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(11.0))
+                    .text_color(arc.chrome_text_muted),
+                )
+            })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7944,12 +9060,13 @@ impl StudioView {
         tab: &TabState,
         is_active: bool,
         in_group: bool,
-        is_pinned_band: bool,
-        space_color: gpui_kit::Hsla,
+        _is_pinned_band: bool,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let space_color = arc.space_accent;
         let enter_anim = self
             .recent_tab_anim
             .as_ref()
@@ -7967,9 +9084,12 @@ impl StudioView {
         let tab_id_drag = tab.id.clone();
         let tab_id_drop = tab.id.clone();
         let tab_id_over = tab.id.clone();
+        let tab_id_hover = tab.id.clone();
         let space_id_over = space_id_owned.clone();
         let space_id_drop = space_id_owned.clone();
         let is_pinned = tab.is_pinned;
+        let is_popped_out = self.is_tab_popped_out(&tab.id);
+        let is_hovered = self.hovered_tab_id.as_deref() == Some(tab.id.as_str());
         let is_running = self
             .tab_runtime
             .get(&tab.id)
@@ -7985,19 +9105,39 @@ impl StudioView {
                     .opacity(0.15 + 0.85 * delta)
             })
             .when(in_group, |el| el.ml(px(14.0)))
-            .pl_3()
-            .pr_1p5()
-            .py(if is_pinned_band { px(5.0) } else { px(7.0) })
-            .rounded(px(6.0))
+            .h(px(36.0))
+            .pl(px(10.0))
+            .pr(px(8.0))
+            .rounded(px(10.0))
             .items_center()
-            .gap_1p5()
+            .gap(px(9.0))
             .cursor_pointer()
             .when(is_active, |el| {
-                el.bg(palette.tab_active_bg)
+                el.bg(arc.tab_active_bg)
                     .border_1()
-                    .border_color(palette.card_border)
+                    .border_color(arc.tab_active_border)
+                    .when(!arc.is_dark, |card| card.shadow_xs())
             })
-            .when(!is_active, |el| el.hover(|s| s.bg(palette.subtle_hover)))
+            .when(!is_active, |el| el.hover(|s| s.bg(arc.tab_hover_bg)))
+            .on_hover(cx.listener(move |this, &hovered, _, cx| {
+                let changed = if hovered {
+                    if this.hovered_tab_id.as_deref() != Some(tab_id_hover.as_str()) {
+                        this.hovered_tab_id = Some(tab_id_hover.clone());
+                        this.hover_tab_anim_gen = this.hover_tab_anim_gen.wrapping_add(1);
+                        true
+                    } else {
+                        false
+                    }
+                } else if this.hovered_tab_id.as_deref() == Some(tab_id_hover.as_str()) {
+                    this.hovered_tab_id = None;
+                    true
+                } else {
+                    false
+                };
+                if changed {
+                    cx.notify();
+                }
+            }))
             .when(!is_renaming, |el| {
                 let drag_payload = DraggedQueryTab {
                     space_id: space_id_owned,
@@ -8018,7 +9158,7 @@ impl StudioView {
                         style
                             .border_t_2()
                             .border_color(space_color)
-                            .bg(palette.subtle_hover)
+                            .bg(arc.tab_hover_bg)
                     } else {
                         style
                     }
@@ -8050,19 +9190,18 @@ impl StudioView {
                     this.switch_tab(tab_id_click.clone(), window, cx);
                 }
             }))
-            .when(is_active, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(1.5))
-                        .top(px(7.0))
-                        .bottom(px(7.0))
-                        .w(px(2.5))
-                        .rounded_full()
-                        .bg(space_color),
-                )
+            .child(if is_running {
+                Spinner::new().xsmall().into_any_element()
+            } else {
+                Icon::new(IconName::FileCode)
+                    .size(px(14.5))
+                    .text_color(if is_active {
+                        arc.space_accent
+                    } else {
+                        arc.chrome_text_muted
+                    })
+                    .into_any_element()
             })
-            .when(is_running, |el| el.child(Spinner::new().xsmall()))
             .child(if is_renaming {
                 if let Some(input) = self.rename_input.as_ref() {
                     div()
@@ -8074,39 +9213,100 @@ impl StudioView {
                 } else {
                     div().flex_1().into_any_element()
                 }
-            } else {
+            } else if is_hovered && let Some(db) = tab.database.clone() {
+                let p = if self.state.animations_enabled && self.hover_tab_anim_gen > 0 {
+                    let mv = sample_oneshot(
+                        "tab-hover-db",
+                        self.hover_tab_anim_gen,
+                        TAB_HOVER_DB_MS,
+                        window,
+                        cx,
+                    );
+                    if is_animating(mv.status) {
+                        mv.value
+                    } else {
+                        1.0
+                    }
+                } else {
+                    1.0
+                };
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(1.0))
+                    .justify_center()
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(13.0 - 1.5 * p))
+                            .line_height(px(16.0 - 2.0 * p))
                             .font_weight(if is_active {
-                                gpui_kit::FontWeight::SEMIBOLD
+                                gpui_kit::FontWeight::MEDIUM
                             } else {
                                 gpui_kit::FontWeight::NORMAL
                             })
                             .text_color(if is_active {
-                                palette.text_primary
+                                arc.chrome_text
                             } else {
-                                palette.text_secondary
+                                arc.chrome_text_secondary
                             })
                             .truncate()
                             .child(tab.title.clone()),
                     )
-                    .when(is_active, |col| {
-                        col.when_some(tab.database.clone(), |el, db| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(palette.text_muted)
-                                    .truncate()
-                                    .child(db),
-                            )
-                        })
-                    })
+                    .child(
+                        div()
+                            .relative()
+                            .h(px(12.5 * p))
+                            .top(px(3.0 * (1.0 - p)))
+                            .overflow_hidden()
+                            .opacity(p)
+                            .text_size(px(10.0))
+                            .line_height(px(12.5))
+                            .text_color(arc.chrome_text_muted)
+                            .truncate()
+                            .child(db),
+                    )
                     .into_any_element()
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.0))
+                    .font_weight(if is_active {
+                        gpui_kit::FontWeight::MEDIUM
+                    } else {
+                        gpui_kit::FontWeight::NORMAL
+                    })
+                    .text_color(if is_active {
+                        arc.chrome_text
+                    } else {
+                        arc.chrome_text_secondary
+                    })
+                    .truncate()
+                    .child(tab.title.clone())
+                    .into_any_element()
+            })
+            .when(!is_renaming && is_popped_out, |el| {
+                let tid_focus = tab.id.clone();
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("popout-badge-{}", tab.id)))
+                        .size(px(20.0))
+                        .flex_shrink_0()
+                        .rounded(px(5.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(arc.tab_hover_bg))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.focus_popout_tab(&tid_focus, cx);
+                        }))
+                        .child(
+                            Icon::new(IconName::SquareArrowOutUpRight)
+                                .size(px(11.0))
+                                .text_color(arc.space_accent),
+                        ),
+                )
             })
             .when(!is_renaming, |el| {
                 let note_count = self.notes_by_tab.get(&tab.id).map_or(0, Vec::len);
@@ -8118,13 +9318,13 @@ impl StudioView {
                 el.child(
                     div()
                         .id(SharedString::from(format!("pin-{}", tab.id)))
-                        .size(px(20.0))
+                        .size(px(22.0))
                         .flex_shrink_0()
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|s| s.bg(palette.subtle_hover))
+                        .hover(|s| s.bg(arc.tab_hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -8132,8 +9332,8 @@ impl StudioView {
                         }))
                         .child(
                             Icon::new(IconName::Pin)
-                                .size(px(10.5))
-                                .text_color(space_color),
+                                .size(px(11.0))
+                                .text_color(arc.space_accent),
                         ),
                 )
             })
@@ -8141,16 +9341,16 @@ impl StudioView {
                 el.child(
                     div()
                         .id(SharedString::from(format!("close-{}", tab.id)))
-                        .size(px(20.0))
+                        .size(px(22.0))
                         .flex_shrink_0()
-                        .rounded(px(4.0))
+                        .rounded(px(6.0))
                         .flex()
                         .items_center()
                         .justify_center()
                         .when(!is_active, |d| {
                             d.invisible().group_hover("tab-row", |s| s.visible())
                         })
-                        .hover(|s| s.bg(palette.subtle_hover))
+                        .hover(|s| s.bg(arc.tab_hover_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
@@ -8158,8 +9358,8 @@ impl StudioView {
                         }))
                         .child(
                             Icon::new(IconName::X)
-                                .size(px(11.5))
-                                .text_color(palette.text_muted),
+                                .size(px(12.0))
+                                .text_color(arc.chrome_text_muted),
                         ),
                 )
             });
@@ -8184,21 +9384,14 @@ impl StudioView {
         space_rt: &SpaceRuntime,
         tab_rt: &TabRuntime,
         active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let space_color = active_space
-            .map(|s| parse_hex_color(&s.color))
-            .unwrap_or(palette.accent);
+        let space_color = arc.space_accent;
         let is_running = tab_rt.running;
-        let conn_state = space_rt.connection_state();
-        let status_dot = match conn_state {
-            ConnectionState::Connected => palette.success,
-            ConnectionState::Connecting => palette.warning,
-            ConnectionState::Faulted => palette.danger,
-            ConnectionState::Disconnected => palette.text_muted,
-        };
+        let _ = space_rt;
         let active_db = active_tab
             .and_then(|t| t.database.as_deref())
             .or_else(|| active_space.and_then(|s| s.active_database.as_deref()));
@@ -8298,17 +9491,18 @@ impl StudioView {
             })
             .child(
                 h_flex()
-                    .h(px(38.0))
-                    .pl_4()
-                    .pr_3p5()
-                    .pb_1()
+                    .h(px(42.0))
+                    .pl(px(16.0))
+                    .pr(px(12.0))
+                    .border_b_1()
+                    .border_color(palette.hairline_subtle)
                     .items_center()
                     .justify_between()
                     .gap_3()
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_2p5()
+                            .gap(px(8.0))
                             .min_w_0()
                             .child(
                                 div()
@@ -8318,61 +9512,40 @@ impl StudioView {
                                     .truncate()
                                     .child(tab_title),
                             )
-                            .when(!self.state.rail_open, |el| {
-                                let space_name = active_space
-                                    .map(|s| s.name.clone())
-                                    .unwrap_or_else(|| "Workspace".into());
-                                let db_label = active_db.map(|d| d.to_string());
+                            .when_some(active_db.map(str::to_string), |el, db| {
                                 el.child(
                                     h_flex()
-                                        .id("toolbar-collapsed-context")
-                                        .px_2()
-                                        .py(px(2.5))
-                                        .rounded(px(5.0))
-                                        .bg(palette.card_bg)
-                                        .border_1()
-                                        .border_color(palette.card_border)
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(6.0))
+                                        .bg(arc.space_accent_soft)
                                         .items_center()
-                                        .gap_1p5()
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(palette.subtle_hover))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toggle_rail(cx);
-                                        }))
+                                        .gap(px(4.0))
                                         .child(
-                                            div()
-                                                .size(px(6.0))
-                                                .rounded_full()
-                                                .bg(status_dot),
+                                            Icon::new(IconName::Database)
+                                                .size(px(10.5))
+                                                .text_color(arc.space_accent),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(11.0))
                                                 .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                                .text_color(palette.text_secondary)
-                                                .child(space_name),
-                                        )
-                                        .when_some(db_label, |chip, db| {
-                                            chip.child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(palette.text_muted)
-                                                    .child(format!("· {db}")),
-                                            )
-                                        }),
+                                                .text_color(arc.space_accent)
+                                                .child(db),
+                                        ),
                                 )
                             }),
                     )
                     .child(
                         h_flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(px(6.0))
                             .when(is_running, |el| {
                                 el.child(
                                     h_flex()
-                                        .px_2()
+                                        .px(px(8.0))
                                         .py(px(3.0))
-                                        .rounded(px(5.0))
+                                        .rounded(px(7.0))
                                         .bg(palette.warning.opacity(0.14))
                                         .gap_1p5()
                                         .items_center()
@@ -8384,6 +9557,63 @@ impl StudioView {
                                                 .text_color(palette.warning)
                                                 .child("Running…"),
                                         ),
+                                )
+                            })
+                            .when(has_results, |el| {
+                                el.child(
+                                    div()
+                                        .id("toolbar-toggle-results")
+                                        .size(px(28.0))
+                                        .rounded(px(7.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .when(show_results, |d| d.bg(arc.space_accent_soft))
+                                        .hover(|s| s.bg(palette.subtle_hover))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toggle_results_pane(cx);
+                                        }))
+                                        .child(
+                                            Icon::new(if show_results {
+                                                IconName::PanelBottomClose
+                                            } else {
+                                                IconName::PanelBottomOpen
+                                            })
+                                            .size(px(14.0))
+                                            .text_color(if show_results {
+                                                arc.space_accent
+                                            } else {
+                                                palette.text_secondary
+                                            }),
+                                        ),
+                                )
+                            })
+                            .when_some(active_tab.map(|t| t.id.clone()), |el, tid| {
+                                let popped = self.is_tab_popped_out(&tid);
+                                el.child(
+                                    Button::new("toolbar-popout-tab")
+                                        .ghost()
+                                        .xsmall()
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .icon(if popped {
+                                            IconName::SquareArrowDownLeft
+                                        } else {
+                                            IconName::SquareArrowOutUpRight
+                                        })
+                                        .tooltip(if popped {
+                                            "Dock tab back into this window"
+                                        } else {
+                                            "Pop out tab into a new window"
+                                        })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if popped {
+                                                this.dock_popout_tab(&tid, cx);
+                                            } else {
+                                                this.pop_out_tab(tid.clone(), cx);
+                                            }
+                                        })),
                                 )
                             })
                             .child(render_notes_toolbar_button(
@@ -8410,7 +9640,7 @@ impl StudioView {
                                     .id("toolbar-stop")
                                     .w(px(32.0))
                                     .h(px(28.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(8.0))
                                     .bg(palette.danger)
                                     .hover(|s| s.bg(palette.danger.opacity(0.88)))
                                     .cursor_pointer()
@@ -8431,7 +9661,7 @@ impl StudioView {
                                     .id("toolbar-run")
                                     .w(px(32.0))
                                     .h(px(28.0))
-                                    .rounded(px(6.0))
+                                    .rounded(px(8.0))
                                     .bg(palette.accent)
                                     .hover(|s| s.bg(palette.accent_hover))
                                     .cursor_pointer()
@@ -8456,18 +9686,135 @@ impl StudioView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .px_3()
-                    .pb_2()
-                    .child(if show_results {
+                    .p(px(10.0))
+                    .child(if let Some(popped_tab) = active_tab.filter(|t| self.is_tab_popped_out(&t.id)) {
+                        let tid_focus = popped_tab.id.clone();
+                        let tid_dock = popped_tab.id.clone();
+                        let popped_title = popped_tab.title.clone();
+                        div()
+                            .size_full()
+                            .rounded(px(10.0))
+                            .bg(arc.canvas_surface)
+                            .border_1()
+                            .border_color(palette.hairline_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                v_flex()
+                                    .max_w(px(360.0))
+                                    .p(px(24.0))
+                                    .rounded(px(14.0))
+                                    .bg(arc.canvas_bg)
+                                    .border_1()
+                                    .border_color(palette.hairline)
+                                    .items_center()
+                                    .gap(px(12.0))
+                                    .child(
+                                        div()
+                                            .size(px(40.0))
+                                            .rounded(px(10.0))
+                                            .bg(arc.space_accent_soft)
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(
+                                                Icon::new(IconName::SquareArrowOutUpRight)
+                                                    .size(px(18.0))
+                                                    .text_color(arc.space_accent),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                    .text_color(palette.text_primary)
+                                                    .child(format!("“{popped_title}” is popped out")),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(palette.text_muted)
+                                                    .child("Edits and query results sync back automatically."),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .pt(px(4.0))
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(
+                                                h_flex()
+                                                    .id("popout-placeholder-focus")
+                                                    .h(px(32.0))
+                                                    .px(px(14.0))
+                                                    .rounded(px(8.0))
+                                                    .bg(palette.accent)
+                                                    .hover(|s| s.bg(palette.accent_hover))
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.focus_popout_tab(&tid_focus, cx);
+                                                    }))
+                                                    .child(
+                                                        Icon::new(IconName::SquareArrowOutUpRight)
+                                                            .size(px(13.0))
+                                                            .text_color(palette.accent_on),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                                            .text_color(palette.accent_on)
+                                                            .child("Focus Window"),
+                                                    ),
+                                            )
+                                            .child(
+                                                h_flex()
+                                                    .id("popout-placeholder-dock")
+                                                    .h(px(32.0))
+                                                    .px(px(14.0))
+                                                    .rounded(px(8.0))
+                                                    .bg(palette.subtle_fill)
+                                                    .hover(|s| s.bg(palette.subtle_hover))
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.dock_popout_tab(&tid_dock, cx);
+                                                    }))
+                                                    .child(
+                                                        Icon::new(IconName::SquareArrowDownLeft)
+                                                            .size(px(13.0))
+                                                            .text_color(palette.text_secondary),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                            .text_color(palette.text_primary)
+                                                            .child("Dock Back"),
+                                                    ),
+                                            ),
+                                    ),
+                            )
+                            .into_any_element()
+                    } else if show_results {
                         v_resizable("editor-results-split")
                             .child(
                                 resizable_panel().size(px(380.0)).child(
-                                    div().size_full().pb_1p5().child(
+                                    div().size_full().pb(px(5.0)).child(
                                         self.render_editor_card(
                                             active_tab,
                                             is_running,
                                             line_height_px,
                                             scroll_offset_y,
+                                            arc,
                                             palette,
                                             cx,
                                         ),
@@ -8476,12 +9823,13 @@ impl StudioView {
                             )
                             .child(
                                 resizable_panel().size(px(320.0)).child(
-                                    div().size_full().pt_1p5().child(
+                                    div().size_full().pt(px(5.0)).child(
                                         self.render_results_pane(
                                             active_tab.map(|t| t.id.as_str()),
                                             tab_rt,
                                             active_table_state,
                                             space_color,
+                                            arc,
                                             palette,
                                             cx,
                                         ),
@@ -8495,6 +9843,7 @@ impl StudioView {
                             is_running,
                             line_height_px,
                             scroll_offset_y,
+                            arc,
                             palette,
                             cx,
                         )
@@ -8516,12 +9865,14 @@ impl StudioView {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_editor_card(
         &self,
         active_tab: Option<&TabState>,
         is_running: bool,
         line_height_px: f32,
         scroll_offset_y: f32,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -8545,10 +9896,10 @@ impl StudioView {
         div()
             .relative()
             .size_full()
-            .rounded(px(8.0))
-            .bg(palette.card_bg)
+            .rounded(px(10.0))
+            .bg(arc.canvas_surface)
             .border_1()
-            .border_color(palette.card_border)
+            .border_color(palette.hairline_subtle)
             .overflow_hidden()
             .child(
                 Editor::new(&self.editor_state)
@@ -8577,12 +9928,14 @@ impl StudioView {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_results_pane(
         &self,
         tab_id: Option<&str>,
         tab_rt: &TabRuntime,
         active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
         space_color: gpui_kit::Hsla,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -8600,10 +9953,10 @@ impl StudioView {
 
         v_flex()
             .size_full()
-            .rounded(px(8.0))
-            .bg(palette.card_bg)
+            .rounded(px(10.0))
+            .bg(arc.canvas_surface)
             .border_1()
-            .border_color(palette.card_border)
+            .border_color(palette.hairline_subtle)
             .overflow_hidden()
             .child(
                 h_flex()
@@ -9175,213 +10528,39 @@ impl StudioView {
 
     fn render_db_palette(
         &self,
-        active_space: Option<&SpaceState>,
-        active_tab: Option<&TabState>,
-        space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let space_color = active_space
-            .map(|s| parse_hex_color(&s.color))
-            .unwrap_or(palette.accent);
-        let current_db = active_tab
-            .and_then(|t| t.database.clone())
-            .or_else(|| active_space.and_then(|s| s.active_database.clone()));
-        let query = self.db_palette_query(cx);
-        let filtered = filter_palette_databases(&space_rt.databases, &query);
-        let selected_ix = resolve_db_palette_selection(
-            &filtered,
+        let raw_query = self.command_palette_raw_query(cx);
+        let (effective_scope, clean_query) = parse_query_scope(self.command_palette_scope, &raw_query);
+        let snapshot = self.build_palette_snapshot(Some(window));
+        let items = build_palette_items(
+            &snapshot,
+            self.command_palette_mode,
+            self.command_palette_scope,
+            &raw_query,
+        );
+        let selected_ix = resolve_palette_selection(
+            &items,
             self.db_palette_selected,
-            current_db.as_deref(),
-            &query,
+            self.command_palette_mode,
+            &clean_query.to_ascii_lowercase(),
         );
 
-        div()
-            .id("db-palette-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(hsla(0.0, 0.0, 0.0, 0.48))
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(96.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.close_db_palette(cx);
-                }),
-            )
-            .child(animate_card_enter(
-                v_flex()
-                    .id("db-palette-card")
-                    .w(px(420.0))
-                    .max_h(px(440.0))
-                    .rounded(px(10.0))
-                    .bg(palette.modal_bg)
-                    .border_1()
-                    .border_color(palette.card_border)
-                    .shadow_2xl()
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
-                        h_flex()
-                            .px_3p5()
-                            .py_2p5()
-                            .gap_2()
-                            .items_center()
-                            .border_b_1()
-                            .border_color(palette.hairline)
-                            .child(
-                                Icon::new(IconName::Search)
-                                    .size(px(14.0))
-                                    .text_color(palette.text_muted),
-                            )
-                            .child(if let Some(input) = self.db_palette_input.as_ref() {
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(input).small().appearance(false))
-                                    .into_any_element()
-                            } else {
-                                div().flex_1().into_any_element()
-                            })
-                            .child(
-                                Button::new("db-palette-close")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .tooltip("Close (Esc)")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.close_db_palette(cx);
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .px_3p5()
-                            .pt_2()
-                            .pb_1()
-                            .text_size(px(10.0))
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(palette.text_muted)
-                            .child("NEW TAB · CHOOSE DATABASE"),
-                    )
-                    .child(
-                        v_flex()
-                            .id("db-palette-list")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.db_palette_scroll_handle)
-                            .px_2()
-                            .pb_2()
-                            .gap_0p5()
-                            .when(filtered.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .px_3()
-                                        .py_4()
-                                        .text_xs()
-                                        .text_color(palette.text_muted)
-                                        .child("No matching databases."),
-                                )
-                            })
-                            .when(!filtered.is_empty(), |el| {
-                                let mut items: Vec<AnyElement> = Vec::with_capacity(filtered.len());
-                                for (ix, db) in filtered.iter().enumerate() {
-                                    let db_name = db.name.clone();
-                                    let accessible = db.is_accessible;
-                                    let is_selected = accessible && selected_ix == Some(ix);
-                                    let is_current = current_db
-                                        .as_deref()
-                                        .is_some_and(|c| c.eq_ignore_ascii_case(&db_name));
-                                    items.push(
-                                        h_flex()
-                                            .id(SharedString::from(format!(
-                                                "palette-db-{db_name}"
-                                            )))
-                                            .px_2p5()
-                                            .py_2()
-                                            .rounded(px(6.0))
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .when(is_selected, |d| d.bg(palette.accent_soft))
-                                            .when(accessible, |d| {
-                                                d.cursor_pointer()
-                                                    .when(!is_selected, |d| {
-                                                        d.hover(|s| s.bg(palette.subtle_hover))
-                                                    })
-                                                    .on_click(cx.listener(
-                                                        move |this, _, window, cx| {
-                                                            this.close_db_palette(cx);
-                                                            this.new_tab_for_database(
-                                                                Some(db_name.clone()),
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        },
-                                                    ))
-                                            })
-                                            .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_2()
-                                                    .min_w_0()
-                                                    .child(
-                                                        Icon::new(IconName::Database)
-                                                            .size(px(13.0))
-                                                            .text_color(if accessible {
-                                                                space_color
-                                                            } else {
-                                                                palette.text_muted.opacity(0.45)
-                                                            }),
-                                                    )
-                                                    .child(
-                                                        div()
-                                                            .text_xs()
-                                                            .font_weight(if is_current || is_selected {
-                                                                gpui_kit::FontWeight::SEMIBOLD
-                                                            } else {
-                                                                gpui_kit::FontWeight::NORMAL
-                                                            })
-                                                            .text_color(if accessible {
-                                                                palette.text_primary
-                                                            } else {
-                                                                palette.text_muted.opacity(0.5)
-                                                            })
-                                                            .truncate()
-                                                            .child(db.name.clone()),
-                                                    ),
-                                            )
-                                            .child(if !accessible {
-                                                div()
-                                                    .text_size(px(10.5))
-                                                    .text_color(palette.text_muted.opacity(0.55))
-                                                    .child("No access")
-                                                    .into_any_element()
-                                            } else if is_current {
-                                                div()
-                                                    .px_1p5()
-                                                    .py(px(1.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(palette.accent_soft)
-                                                    .text_size(px(10.5))
-                                                    .text_color(palette.accent)
-                                                    .child("Current")
-                                                    .into_any_element()
-                                            } else {
-                                                div().into_any_element()
-                                            })
-                                            .into_any_element(),
-                                    );
-                                }
-                                el.children(items)
-                            }),
-                    ),
-                "db-palette-enter",
-                -8.0,
-            ))
+        render_command_palette(
+            self.db_palette_input.as_ref(),
+            &self.db_palette_scroll_handle,
+            self.command_palette_mode,
+            self.command_palette_scope,
+            effective_scope,
+            &items,
+            selected_ix,
+            arc,
+            palette,
+            cx,
+        )
     }
 
     fn render_schema_drawer(
@@ -9389,6 +10568,7 @@ impl StudioView {
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -9405,12 +10585,13 @@ impl StudioView {
             .map(str::to_string);
 
         let drawer = v_flex()
-            .w(px(292.0))
+            .w(px(284.0))
             .h_full()
             .flex_shrink_0()
-            .bg(palette.panel_bg)
+            .rounded_tl(px(11.0))
+            .bg(arc.canvas_surface)
             .border_r_1()
-            .border_color(palette.hairline)
+            .border_color(palette.hairline_subtle)
             .child(
                 h_flex()
                     .h(px(38.0))
@@ -9761,12 +10942,14 @@ impl StudioView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_status_bar(
         &self,
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
         tab_rt: &TabRuntime,
+        arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -9800,8 +10983,8 @@ impl StudioView {
         let has_dismissed_results = !tab_rt.results.is_empty() && tab_rt.results_dismissed;
 
         h_flex()
-            .h(px(26.0))
-            .px_4()
+            .h(px(28.0))
+            .px(px(14.0))
             .bg(transparent_black())
             .border_t_1()
             .border_color(palette.hairline_subtle)
@@ -9866,10 +11049,10 @@ impl StudioView {
                             div()
                                 .id("status-show-results")
                                 .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
+                                .py(px(1.5))
+                                .rounded(px(5.0))
                                 .text_size(px(10.5))
-                                .text_color(palette.accent)
+                                .text_color(arc.space_accent)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(palette.subtle_hover))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -9878,6 +11061,28 @@ impl StudioView {
                                 .child("Show results"),
                         )
                     })
+                    .child(
+                        h_flex()
+                            .id("status-open-command-palette")
+                            .px(px(6.0))
+                            .py(px(1.5))
+                            .rounded(px(5.0))
+                            .items_center()
+                            .gap(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(palette.text_muted)
+                            .hover(|s| s.bg(palette.subtle_hover).text_color(palette.text_primary))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_command_palette(CommandPaletteMode::Commands, window, cx);
+                            }))
+                            .child(
+                                Icon::new(IconName::Command)
+                                    .size(px(10.5))
+                                    .text_color(palette.text_muted),
+                            )
+                            .child("Ctrl+P"),
+                    )
                     .child(
                         div()
                             .flex_shrink_0()
@@ -9897,7 +11102,8 @@ mod tests {
 
     use super::{
         RAIL_PEEK_OPEN_FROM_X, RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS, RailPeekEffect, RailPeekPhase,
-        RailPeekState, SpaceRuntime, TabRuntime, filter_palette_databases, footer_space_window,
+        RailPeekState, SPACE_SWIPE_COOLDOWN_MS, SPACE_SWIPE_IDLE_RESET_MS, SpaceRuntime,
+        SpaceSwipeGesture, TabRuntime, filter_palette_databases, footer_space_window,
         initial_db_palette_selection, resolve_db_palette_selection, step_db_palette_selection,
     };
 
@@ -9937,15 +11143,15 @@ mod tests {
     }
 
     #[test]
-    fn footer_space_window_caps_to_three_and_clamps_offset() {
+    fn footer_space_window_caps_to_four_and_clamps_offset() {
         assert_eq!(footer_space_window(0, 0), (0, 0));
         assert_eq!(footer_space_window(2, 0), (0, 2));
         assert_eq!(footer_space_window(2, 5), (0, 2));
-        assert_eq!(footer_space_window(3, 1), (0, 3));
-        assert_eq!(footer_space_window(5, 0), (0, 3));
-        assert_eq!(footer_space_window(5, 1), (1, 4));
-        assert_eq!(footer_space_window(5, 2), (2, 5));
-        assert_eq!(footer_space_window(5, 99), (2, 5));
+        assert_eq!(footer_space_window(4, 1), (0, 4));
+        assert_eq!(footer_space_window(6, 0), (0, 4));
+        assert_eq!(footer_space_window(6, 1), (1, 5));
+        assert_eq!(footer_space_window(6, 2), (2, 6));
+        assert_eq!(footer_space_window(6, 99), (2, 6));
     }
 
     #[test]
@@ -10223,5 +11429,56 @@ mod tests {
         assert_eq!(peek.phase, RailPeekPhase::Hidden);
         assert!(!peek.pointer_over_rail);
         assert!(!peek.pointer_over_trigger);
+    }
+
+    #[test]
+    fn space_swipe_switches_on_horizontal_threshold_and_ignores_vertical_and_inertia() {
+        let t0 = std::time::Instant::now();
+        let mut swipe = SpaceSwipeGesture::default();
+
+        assert_eq!(
+            swipe.on_scroll(-10.0, -40.0, gpui_kit::TouchPhase::Moved, t0),
+            None
+        );
+
+        assert_eq!(
+            swipe.on_scroll(-28.0, 0.0, gpui_kit::TouchPhase::Moved, t0 + Duration::from_millis(16)),
+            None
+        );
+        assert_eq!(
+            swipe.on_scroll(-28.0, 0.0, gpui_kit::TouchPhase::Moved, t0 + Duration::from_millis(32)),
+            Some(1)
+        );
+
+        assert_eq!(
+            swipe.on_scroll(
+                -60.0,
+                0.0,
+                gpui_kit::TouchPhase::Moved,
+                t0 + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS - 40),
+            ),
+            None
+        );
+
+        let after_cooldown = t0 + Duration::from_millis(32 + SPACE_SWIPE_COOLDOWN_MS + 10);
+        assert_eq!(
+            swipe.on_scroll(52.0, 0.0, gpui_kit::TouchPhase::Moved, after_cooldown),
+            Some(-1)
+        );
+
+        let after_second = after_cooldown + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS + 10);
+        assert_eq!(
+            swipe.on_scroll(-30.0, 0.0, gpui_kit::TouchPhase::Moved, after_second),
+            None
+        );
+        assert_eq!(
+            swipe.on_scroll(
+                -30.0,
+                0.0,
+                gpui_kit::TouchPhase::Moved,
+                after_second + Duration::from_millis(SPACE_SWIPE_IDLE_RESET_MS + 20),
+            ),
+            None
+        );
     }
 }
