@@ -363,6 +363,7 @@ pub fn render_notes_pane(
         .w(px(NOTES_PANE_WIDTH))
         .h_full()
         .flex_shrink_0()
+        .rounded_tr(px(11.0))
         .bg(palette.panel_bg)
         .border_l_1()
         .border_color(palette.hairline)

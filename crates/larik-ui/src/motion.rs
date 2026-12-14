@@ -16,6 +16,7 @@ pub const SECTION_ENTER_MS: u64 = 130;
 pub const SPACE_SWITCH_MS: u64 = 160;
 pub const TAB_ENTER_MS: u64 = 170;
 pub const TAB_SWITCH_MS: u64 = 110;
+pub const TAB_HOVER_DB_MS: u64 = 115;
 pub const DRAWER_ENTER_MS: u64 = 150;
 pub const OVERLAY_ENTER_MS: u64 = 135;
 
@@ -105,9 +106,9 @@ pub fn sample_oneshot(
     thread_local! {
         static EASE_OUT_PROGRESS: Keyframes<f32> = Keyframes::try_new([
             Keyframe::new(0.0, 0.0_f32).ease(Easing::CubicBezier {
-                x1: 0.215,
-                y1: 0.61,
-                x2: 0.355,
+                x1: 0.16,
+                y1: 1.0,
+                x2: 0.3,
                 y2: 1.0,
             }),
             Keyframe::new(1.0, 1.0_f32),

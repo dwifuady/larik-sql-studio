@@ -21,9 +21,8 @@ use crate::mcp_page::{McpSettingsState, render_ai_agents_section};
 use crate::motion::{animate_page_enter, animate_section_enter, transition_px};
 use crate::snippets_page::{SnippetsPageState, render_snippets_section};
 use crate::studio::StudioView;
-use crate::theme::StudioPalette;
+use crate::theme::{ArcSpaceTheme, StudioPalette};
 use crate::update_banner::UpdateState;
-use crate::window_title_bar::render_app_title_bar;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -68,164 +67,162 @@ pub fn render_settings_page(
     update: &UpdateState,
     db_path: &Path,
     catalog: &ProviderCatalog,
-    app_icon: &Arc<Image>,
+    _app_icon: &Arc<Image>,
+    arc: ArcSpaceTheme,
     palette: StudioPalette,
     window: &mut Window,
     cx: &mut Context<StudioView>,
 ) -> impl IntoElement {
     let target_nav_width = if page.nav_collapsed {
-        px(52.0)
+        px(56.0)
     } else {
-        px(210.0)
+        px(216.0)
     };
     let nav_width = transition_px("settings-nav-width", target_nav_width, 160, window, cx);
     let collapsed = page.nav_collapsed;
     let active_section = page.active_section;
     let section_gen = page.section_gen;
 
-    v_flex()
-        .size_full()
-        .overflow_hidden()
-        .child(render_app_title_bar(
-            "settings",
-            IconName::ArrowLeft,
-            app_icon,
-            "Settings",
-            palette,
-            window,
-            cx,
-            cx.listener(|this, _, _, cx| {
-                this.close_settings_page(cx);
-            }),
-        ))
-        .child(animate_page_enter(
-            h_flex()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(
-                    v_flex()
-                        .w(nav_width)
-                        .h_full()
-                        .flex_shrink_0()
-                        .px_2()
-                        .pt_1()
-                        .pb_3()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("settings-nav-toggle")
-                                .size(px(34.0))
-                                .rounded(px(6.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(palette.subtle_hover))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = this.settings_page.as_mut() {
-                                        p.nav_collapsed = !p.nav_collapsed;
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    Icon::new(IconName::Menu)
-                                        .size(px(14.0))
-                                        .text_color(palette.text_secondary),
-                                ),
-                        )
-                        .child(div().h(px(4.0)))
-                        .child(render_nav_item(
-                            "appearance",
-                            "Appearance",
-                            IconName::Palette,
-                            SettingsSection::Appearance,
-                            active_section == SettingsSection::Appearance,
-                            collapsed,
-                            palette,
-                            cx,
-                        ))
-                        .child(render_nav_item(
-                            "agents",
-                            "AI agents",
-                            IconName::Cpu,
-                            SettingsSection::AiAgents,
-                            active_section == SettingsSection::AiAgents,
-                            collapsed,
-                            palette,
-                            cx,
-                        ))
-                        .child(render_nav_item(
-                            "snippets",
-                            "Snippets",
-                            IconName::Braces,
-                            SettingsSection::Snippets,
-                            active_section == SettingsSection::Snippets,
-                            collapsed,
-                            palette,
-                            cx,
-                        ))
-                        .child(render_nav_item(
-                            "updates",
-                            "Updates",
-                            IconName::RefreshCw,
-                            SettingsSection::Updates,
-                            active_section == SettingsSection::Updates,
-                            collapsed,
-                            palette,
-                            cx,
-                        ))
-                        .child(render_nav_item(
-                            "about",
-                            "About",
-                            IconName::Info,
-                            SettingsSection::About,
-                            active_section == SettingsSection::About,
-                            collapsed,
-                            palette,
-                            cx,
-                        )),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .px_6()
-                        .pt_2()
-                        .pb_5()
-                        .overflow_hidden()
-                        .child(animate_section_enter(
-                            div().size_full().child(match active_section {
-                                SettingsSection::Appearance => render_appearance_section(
-                                    theme_pref,
-                                    animations_enabled,
-                                    palette,
-                                    cx,
-                                )
-                                .into_any_element(),
-                                SettingsSection::AiAgents => {
-                                    render_ai_agents_section(&page.agents, catalog, palette, cx)
-                                        .into_any_element()
+    animate_page_enter(
+        h_flex()
+            .size_full()
+            .rounded(px(11.0))
+            .overflow_hidden()
+            .child(
+                v_flex()
+                    .w(nav_width)
+                    .h_full()
+                    .flex_shrink_0()
+                    .rounded_tl(px(11.0))
+                    .rounded_bl(px(11.0))
+                    .bg(arc.canvas_surface)
+                    .border_r_1()
+                    .border_color(palette.hairline_subtle)
+                    .px(px(10.0))
+                    .py(px(10.0))
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .id("settings-nav-toggle")
+                            .size(px(32.0))
+                            .rounded(px(8.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(palette.subtle_hover))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(p) = this.settings_page.as_mut() {
+                                    p.nav_collapsed = !p.nav_collapsed;
                                 }
-                                SettingsSection::Snippets => {
-                                    render_snippets_section(&page.snippets, palette, cx)
-                                        .into_any_element()
-                                }
-                                SettingsSection::Updates => {
-                                    render_updates_section(check_for_updates, update, palette, cx)
-                                        .into_any_element()
-                                }
-                                SettingsSection::About => {
-                                    render_about_section(db_path, palette, cx).into_any_element()
-                                }
-                            }),
-                            ElementId::NamedInteger("settings-section-enter".into(), section_gen),
-                        )),
-                ),
-            "settings-page-enter",
-        ))
+                                cx.notify();
+                            }))
+                            .child(
+                                Icon::new(if collapsed {
+                                    IconName::PanelLeftOpen
+                                } else {
+                                    IconName::PanelLeftClose
+                                })
+                                .size(px(14.5))
+                                .text_color(palette.text_secondary),
+                            ),
+                    )
+                    .child(div().h(px(6.0)))
+                    .child(render_nav_item(
+                        "appearance",
+                        "Appearance",
+                        IconName::Palette,
+                        SettingsSection::Appearance,
+                        active_section == SettingsSection::Appearance,
+                        collapsed,
+                        arc,
+                        palette,
+                        cx,
+                    ))
+                    .child(render_nav_item(
+                        "agents",
+                        "AI agents",
+                        IconName::Cpu,
+                        SettingsSection::AiAgents,
+                        active_section == SettingsSection::AiAgents,
+                        collapsed,
+                        arc,
+                        palette,
+                        cx,
+                    ))
+                    .child(render_nav_item(
+                        "snippets",
+                        "Snippets",
+                        IconName::Braces,
+                        SettingsSection::Snippets,
+                        active_section == SettingsSection::Snippets,
+                        collapsed,
+                        arc,
+                        palette,
+                        cx,
+                    ))
+                    .child(render_nav_item(
+                        "updates",
+                        "Updates",
+                        IconName::RefreshCw,
+                        SettingsSection::Updates,
+                        active_section == SettingsSection::Updates,
+                        collapsed,
+                        arc,
+                        palette,
+                        cx,
+                    ))
+                    .child(render_nav_item(
+                        "about",
+                        "About",
+                        IconName::Info,
+                        SettingsSection::About,
+                        active_section == SettingsSection::About,
+                        collapsed,
+                        arc,
+                        palette,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px_6()
+                    .pt_4()
+                    .pb_5()
+                    .overflow_hidden()
+                    .child(animate_section_enter(
+                        div().size_full().child(match active_section {
+                            SettingsSection::Appearance => render_appearance_section(
+                                theme_pref,
+                                animations_enabled,
+                                palette,
+                                cx,
+                            )
+                            .into_any_element(),
+                            SettingsSection::AiAgents => {
+                                render_ai_agents_section(&page.agents, catalog, palette, cx)
+                                    .into_any_element()
+                            }
+                            SettingsSection::Snippets => {
+                                render_snippets_section(&page.snippets, palette, cx)
+                                    .into_any_element()
+                            }
+                            SettingsSection::Updates => {
+                                render_updates_section(check_for_updates, update, palette, cx)
+                                    .into_any_element()
+                            }
+                            SettingsSection::About => {
+                                render_about_section(db_path, palette, cx).into_any_element()
+                            }
+                        }),
+                        ElementId::NamedInteger("settings-section-enter".into(), section_gen),
+                    )),
+            ),
+        "settings-page-enter",
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -236,42 +233,33 @@ fn render_nav_item(
     section: SettingsSection,
     selected: bool,
     collapsed: bool,
+    arc: ArcSpaceTheme,
     palette: StudioPalette,
     cx: &mut Context<StudioView>,
 ) -> AnyElement {
-    let coral_accent = rgb(0xF27B5E);
-
     h_flex()
         .id(SharedString::from(format!("settings-nav-{id}")))
         .relative()
         .h(px(36.0))
-        .px_2p5()
-        .rounded(px(6.0))
+        .px(px(10.0))
+        .rounded(px(10.0))
         .items_center()
-        .gap_3()
+        .gap(px(10.0))
         .cursor_pointer()
-        .when(selected, |d| d.bg(palette.subtle_hover))
+        .when(selected, |d| {
+            d.bg(arc.space_accent_soft)
+                .border_1()
+                .border_color(arc.space_accent.opacity(0.22))
+        })
         .when(!selected, |d| d.hover(|s| s.bg(palette.subtle_hover)))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.select_settings_section(section, cx);
         }))
-        .when(selected, |d| {
-            d.child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(10.0))
-                    .bottom(px(10.0))
-                    .w(px(3.0))
-                    .rounded_full()
-                    .bg(coral_accent),
-            )
-        })
         .child(
             Icon::new(icon)
                 .size(px(14.5))
                 .text_color(if selected {
-                    palette.text_primary
+                    arc.space_accent
                 } else {
                     palette.text_secondary
                 }),
