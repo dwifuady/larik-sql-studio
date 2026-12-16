@@ -107,6 +107,7 @@ pub enum PaletteAction {
     ToggleRail,
     ToggleResultsPane,
     ToggleSchemaPane,
+    RefreshSchema,
     ToggleNotesPane,
     RunStatement,
     RunStatementNewResult,
@@ -479,19 +480,34 @@ fn build_command_items(snapshot: &PaletteSnapshot, section: PaletteSection) -> V
         id: "cmd-toggle-schema".to_string(),
         section,
         title: if snapshot.schema_pane_open {
-            "Hide Schema Peek".to_string()
+            "Hide Schema Explorer".to_string()
         } else {
-            "Show Schema Peek".to_string()
+            "Show Schema Explorer".to_string()
         },
-        subtitle: Some("Browse tables, views, and columns".to_string()),
+        subtitle: Some("Browse tables, views, procedures, and functions".to_string()),
         badge: None,
-        shortcut: Some("Ctrl+K"),
+        shortcut: Some("Ctrl+Shift+E"),
         icon: IconName::Table2,
         icon_tint: None,
         enabled: true,
         is_current: false,
-        keywords: "schema tables columns views drawer peek hide show toggle".to_string(),
+        keywords: "schema explorer tables views procedures functions routines columns drawer peek hide show toggle".to_string(),
         action: PaletteAction::ToggleSchemaPane,
+    });
+
+    items.push(PaletteItem {
+        id: "cmd-refresh-schema".to_string(),
+        section,
+        title: "Refresh Schema".to_string(),
+        subtitle: Some("Reload tables, views, procedures, and functions".to_string()),
+        badge: None,
+        shortcut: None,
+        icon: IconName::RefreshCw,
+        icon_tint: None,
+        enabled: snapshot.connection_state == ConnectionState::Connected,
+        is_current: false,
+        keywords: "refresh reload schema tables views procedures functions sync".to_string(),
+        action: PaletteAction::RefreshSchema,
     });
 
     items.push(PaletteItem {

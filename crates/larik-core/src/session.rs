@@ -7,17 +7,24 @@ use larik_data::grid_actions::{
 };
 use larik_data::{
     ConnectionProfile, DatabaseConnection, DatabaseInfo, ProviderCatalog, QueryExecutionOptions,
-    QueryResult, TableSchema,
+    QueryResult, RoutineSchema, SchemaObjectKind, TableSchema,
 };
 use tokio::runtime::Runtime;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
+
+#[derive(Debug, Clone, Default)]
+pub struct LoadedSchema {
+    pub tables: Vec<TableSchema>,
+    pub routines: Vec<RoutineSchema>,
+}
 
 #[derive(Debug, Clone)]
 pub struct ConnectOutcome {
     pub server_version: Option<String>,
     pub databases: Vec<DatabaseInfo>,
     pub schema: Vec<TableSchema>,
+    pub routines: Vec<RoutineSchema>,
     pub initial_database: Option<String>,
 }
 
@@ -132,6 +139,10 @@ impl SessionManager {
                     .get_schema(initial_db.as_deref())
                     .await
                     .unwrap_or_default();
+                let routines = conn
+                    .get_routines(initial_db.as_deref())
+                    .await
+                    .unwrap_or_default();
 
                 let conn_arc = Arc::new(Mutex::new(conn));
                 controls.lock().await.insert(space_id, conn_arc);
@@ -140,6 +151,7 @@ impl SessionManager {
                     server_version,
                     databases,
                     schema,
+                    routines,
                     initial_database: initial_db,
                 })
             }
@@ -187,7 +199,7 @@ impl SessionManager {
         &self,
         space_id: String,
         database: Option<String>,
-    ) -> tokio::sync::oneshot::Receiver<anyhow::Result<Vec<TableSchema>>> {
+    ) -> tokio::sync::oneshot::Receiver<anyhow::Result<LoadedSchema>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let controls = self.space_controls.clone();
         self.runtime.spawn(async move {
@@ -199,7 +211,45 @@ impl SessionManager {
                     .cloned()
                     .ok_or_else(|| anyhow!("Workspace is not connected."))?;
                 let mut conn = conn_arc.lock().await;
-                conn.get_schema(database.as_deref()).await
+                let tables = conn.get_schema(database.as_deref()).await?;
+                let routines = conn
+                    .get_routines(database.as_deref())
+                    .await
+                    .unwrap_or_default();
+                Ok(LoadedSchema { tables, routines })
+            }
+            .await;
+            let _ = tx.send(outcome);
+        });
+        rx
+    }
+
+    pub fn load_object_definition(
+        &self,
+        space_id: String,
+        database: Option<String>,
+        schema: Option<String>,
+        name: String,
+        kind: SchemaObjectKind,
+    ) -> tokio::sync::oneshot::Receiver<anyhow::Result<Option<String>>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let controls = self.space_controls.clone();
+        self.runtime.spawn(async move {
+            let outcome = async {
+                let conn_arc = controls
+                    .lock()
+                    .await
+                    .get(&space_id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("Workspace is not connected."))?;
+                let mut conn = conn_arc.lock().await;
+                conn.get_object_definition(
+                    schema.as_deref(),
+                    &name,
+                    kind,
+                    database.as_deref(),
+                )
+                .await
             }
             .await;
             let _ = tx.send(outcome);

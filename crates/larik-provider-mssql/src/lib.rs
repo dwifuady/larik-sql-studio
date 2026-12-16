@@ -14,7 +14,7 @@ use larik_data::{
     ColumnSchema, ConnectionProfile, ConnectionState, DatabaseConnection, DatabaseInfo,
     DatabaseProvider, EditorLanguage, ForeignKeySchema, ProviderSetting, ProviderSettingKind,
     QueryColumn, QueryExecutionOptions, QueryResult, RoutineKind, RoutineParameter, RoutineSchema,
-    TableKind, TableSchema,
+    SchemaObjectKind, TableKind, TableSchema,
 };
 use tiberius::{
     AuthMethod, Client, ColumnData, Config, EncryptionLevel, FromSql, QueryItem, SqlBrowser,
@@ -518,6 +518,45 @@ impl DatabaseConnection for SqlServerConnection {
             }
         }
         Ok(map.into_values().collect())
+    }
+
+    async fn get_object_definition(
+        &mut self,
+        schema: Option<&str>,
+        name: &str,
+        kind: SchemaObjectKind,
+        database: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        self.ensure_database(database).await?;
+        let client = self
+            .client
+            .as_mut()
+            .ok_or_else(|| anyhow!("Not connected to SQL Server."))?;
+
+        let type_filter = match kind {
+            SchemaObjectKind::View => "('V')",
+            SchemaObjectKind::Procedure => "('P', 'PC')",
+            SchemaObjectKind::Function => "('FN', 'IF', 'TF', 'FS', 'FT')",
+        };
+        let schema_name = schema
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("dbo");
+        let sql = format!(
+            "SELECT m.definition \
+             FROM sys.sql_modules m \
+             INNER JOIN sys.objects o ON m.object_id = o.object_id \
+             INNER JOIN sys.schemas s ON o.schema_id = s.schema_id \
+             WHERE s.name = @P1 AND o.name = @P2 AND o.type IN {type_filter}"
+        );
+        let stream = client.query(sql, &[&schema_name, &name]).await?;
+        let Some(row) = stream.into_row().await? else {
+            return Ok(None);
+        };
+        Ok(row
+            .get::<&str, _>(0)
+            .map(|s| s.trim_matches(|c| c == '\r' || c == '\n').to_string())
+            .filter(|s| !s.is_empty()))
     }
 
     async fn execute_batch(

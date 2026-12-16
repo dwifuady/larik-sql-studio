@@ -227,18 +227,69 @@ impl EditorLanguage for SqlLanguage {
     }
 
     fn preview_statement(&self, schema: Option<&str>, table: &str, limit: usize) -> String {
-        let qualified = match schema.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(s) => format!(
-                "{}.{}",
-                self.quote_identifier(s),
-                self.quote_identifier(table)
-            ),
-            None => self.quote_identifier(table),
-        };
+        let qualified = self.qualified_identifier(schema, table);
         if self.supports_go_batches {
             format!("SELECT TOP {limit} * FROM {qualified};")
         } else {
             format!("SELECT * FROM {qualified} LIMIT {limit};")
+        }
+    }
+
+    fn routine_call_statement(&self, routine: &crate::RoutineSchema) -> String {
+        let schema_opt = (!routine.schema.trim().is_empty()).then_some(routine.schema.as_str());
+        let qualified = self.qualified_identifier(schema_opt, &routine.name);
+        if self.supports_go_batches {
+            match routine.kind {
+                crate::RoutineKind::Procedure => {
+                    if routine.parameters.is_empty() {
+                        format!("EXEC {qualified};")
+                    } else {
+                        let args = routine
+                            .parameters
+                            .iter()
+                            .map(|p| {
+                                let pname = if p.name.starts_with('@') {
+                                    p.name.clone()
+                                } else {
+                                    format!("@{}", p.name)
+                                };
+                                match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                                    Some(dt) => format!("{pname} = /* {dt} */"),
+                                    None => format!("{pname} = /* value */"),
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("EXEC {qualified} {args};")
+                    }
+                }
+                crate::RoutineKind::Function => {
+                    let args = routine
+                        .parameters
+                        .iter()
+                        .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                            Some(dt) => format!("/* {}: {dt} */", p.name),
+                            None => format!("/* {} */", p.name),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!("SELECT {qualified}({args});")
+                }
+            }
+        } else {
+            let args = routine
+                .parameters
+                .iter()
+                .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(dt) => format!("/* {}: {dt} */", p.name),
+                    None => format!("/* {} */", p.name),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            match routine.kind {
+                crate::RoutineKind::Procedure => format!("CALL {qualified}({args});"),
+                crate::RoutineKind::Function => format!("SELECT * FROM {qualified}({args});"),
+            }
         }
     }
 }
@@ -3058,5 +3109,61 @@ mod tests {
         });
         assert_eq!(res_multi.items[0].kind, CompletionKind::Snippet);
         assert_eq!(res_multi.items[0].label, "sel");
+    }
+
+    #[test]
+    fn routine_call_statements_follow_tsql_and_postgres_dialects() {
+        let proc_tsql = crate::RoutineSchema {
+            schema: "dbo".into(),
+            name: "get_customer_orders".into(),
+            kind: crate::RoutineKind::Procedure,
+            parameters: vec![crate::RoutineParameter {
+                name: "@customer_id".into(),
+                data_type: Some("int".into()),
+            }],
+        };
+        let fn_tsql = crate::RoutineSchema {
+            schema: "dbo".into(),
+            name: "order_subtotal".into(),
+            kind: crate::RoutineKind::Function,
+            parameters: vec![crate::RoutineParameter {
+                name: "@order_id".into(),
+                data_type: Some("int".into()),
+            }],
+        };
+        let tsql = SqlLanguage::tsql();
+        assert_eq!(
+            tsql.routine_call_statement(&proc_tsql),
+            "EXEC [dbo].[get_customer_orders] @customer_id = /* int */;"
+        );
+        assert_eq!(
+            tsql.routine_call_statement(&fn_tsql),
+            "SELECT [dbo].[order_subtotal](/* @order_id: int */);"
+        );
+
+        let proc_pg = crate::RoutineSchema {
+            schema: "public".into(),
+            name: "archive_orders".into(),
+            kind: crate::RoutineKind::Procedure,
+            parameters: vec![crate::RoutineParameter {
+                name: "cutoff".into(),
+                data_type: Some("date".into()),
+            }],
+        };
+        let fn_pg = crate::RoutineSchema {
+            schema: "public".into(),
+            name: "recent_totals".into(),
+            kind: crate::RoutineKind::Function,
+            parameters: vec![],
+        };
+        let pg = SqlLanguage::postgres();
+        assert_eq!(
+            pg.routine_call_statement(&proc_pg),
+            "CALL \"public\".\"archive_orders\"(/* cutoff: date */);"
+        );
+        assert_eq!(
+            pg.routine_call_statement(&fn_pg),
+            "SELECT * FROM \"public\".\"recent_totals\"();"
+        );
     }
 }

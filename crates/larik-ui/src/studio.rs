@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +15,6 @@ use gpui_kit::component::input::{
     Position, ShowCompletions, TextareaState,
 };
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::theme::ActiveTheme;
@@ -26,10 +24,9 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context,
     ElementId, Entity, FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, TouchPhase, UniformListScrollHandle, Window, WindowBackgroundAppearance,
+    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, TouchPhase, Window, WindowBackgroundAppearance,
     WindowBounds, WindowControlArea, WindowOptions, div, px, rgb, size, transparent_black,
-    uniform_list,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
@@ -454,7 +451,7 @@ use larik_data::grid_actions::VirtualReference;
 use larik_data::sql_language::SqlLanguage;
 use larik_data::{
     ConnectionState, DatabaseInfo, EditorLanguage, ProviderCatalog, QueryExecutionOptions,
-    QueryResult, TableKind, TableSchema,
+    QueryResult, RoutineSchema, SchemaObjectKind, TableSchema, script_as_alter,
 };
 use uuid::Uuid;
 
@@ -488,6 +485,10 @@ use crate::notes_ui::{
 };
 use crate::popout_tab::{PopoutLiveContext, PopoutTabInit, PopoutTabView};
 use crate::results_table::ResultTableDelegate;
+use crate::schema_explorer::{
+    SchemaCategory, SchemaCategoryCounts, SchemaCategoryFilter, SchemaExplorerSync,
+    SchemaExplorerView, SchemaRow, build_schema_rows, default_expanded_categories,
+};
 use crate::settings_page::{SettingsPageState, SettingsSection, render_settings_page};
 use crate::snippets_page::SnippetsPageState;
 use crate::theme::{ArcSpaceTheme, StudioPalette, apply_larik_theme, parse_hex_color};
@@ -542,6 +543,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("ctrl-\\", RunStatementNewResult, None),
         KeyBinding::new("f5", RunAll, None),
         KeyBinding::new("ctrl-t", NewTab, None),
+        KeyBinding::new("ctrl-k", OpenCommandPalette, None),
         KeyBinding::new("ctrl-p", OpenCommandPalette, None),
         KeyBinding::new("ctrl-shift-p", OpenCommandPalette, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
@@ -549,7 +551,7 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new("ctrl-b", ToggleRail, None),
         KeyBinding::new("ctrl-j", ToggleResults, None),
-        KeyBinding::new("ctrl-k", ToggleSchema, None),
+        KeyBinding::new("ctrl-shift-e", ToggleSchema, None),
         KeyBinding::new("ctrl-shift-l", ToggleTheme, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("ctrl-shift-h", OpenHistory, None),
@@ -649,6 +651,9 @@ pub(crate) struct SpaceRuntime {
     databases: Arc<Vec<DatabaseInfo>>,
     pub(crate) schema: Arc<Vec<TableSchema>>,
     schema_cache: HashMap<String, Arc<Vec<TableSchema>>>,
+    pub(crate) routines: Arc<Vec<RoutineSchema>>,
+    routines_cache: HashMap<String, Arc<Vec<RoutineSchema>>>,
+    schema_loading: bool,
     last_error: Option<SharedString>,
 }
 
@@ -668,6 +673,29 @@ impl SpaceRuntime {
     fn cache_schema(&mut self, db: Option<&str>, schema: Arc<Vec<TableSchema>>) {
         if let Some(key) = db.map(str::trim).filter(|s| !s.is_empty()) {
             self.schema_cache.insert(key.to_ascii_lowercase(), schema);
+        }
+    }
+
+    fn cached_routines(&self, db: Option<&str>) -> Option<Arc<Vec<RoutineSchema>>> {
+        let key = db?.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            return None;
+        }
+        self.routines_cache.get(&key).cloned()
+    }
+
+    fn cache_routines(&mut self, db: Option<&str>, routines: Arc<Vec<RoutineSchema>>) {
+        if let Some(key) = db.map(str::trim).filter(|s| !s.is_empty()) {
+            self.routines_cache
+                .insert(key.to_ascii_lowercase(), routines);
+        }
+    }
+
+    fn invalidate_schema_cache(&mut self, db: Option<&str>) {
+        if let Some(key) = db.map(str::trim).filter(|s| !s.is_empty()) {
+            let lower = key.to_ascii_lowercase();
+            self.schema_cache.remove(&lower);
+            self.routines_cache.remove(&lower);
         }
     }
 }
@@ -854,23 +882,6 @@ impl TabRuntime {
     }
 }
 
-enum SchemaRow {
-    Table {
-        key: SharedString,
-        schema: SharedString,
-        table_name: SharedString,
-        is_view: bool,
-        expanded: bool,
-        col_count: SharedString,
-    },
-    Column {
-        name: SharedString,
-        data_type: Option<SharedString>,
-        is_pk: bool,
-        is_fk: bool,
-    },
-}
-
 struct PendingPersist {
     state: StudioState,
     sync_secrets: bool,
@@ -905,10 +916,16 @@ pub struct StudioView {
     schema_filter_input: Entity<InputState>,
     _schema_filter_sub: Subscription,
     schema_filter_query: String,
-    schema_rows: Vec<SchemaRow>,
-    schema_matched_tables: usize,
-    schema_scroll_handle: UniformListScrollHandle,
-    synced_schema_key: Option<(String, usize, usize)>,
+    schema_rows: Arc<Vec<SchemaRow>>,
+    schema_rows_gen: u64,
+    schema_total_objects: usize,
+    schema_matched_objects: usize,
+    schema_counts: SchemaCategoryCounts,
+    schema_expanded_categories: HashSet<SchemaCategory>,
+    schema_category_filter: SchemaCategoryFilter,
+    schema_explorer: Entity<SchemaExplorerView>,
+    schema_pane_width: f32,
+    synced_schema_key: Option<(String, usize, usize, usize)>,
 
     app_icon: Arc<Image>,
     managing_workspaces: bool,
@@ -1106,8 +1123,12 @@ impl StudioView {
         );
 
         let schema_filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter tables & columns…")
+            InputState::new(window, cx).placeholder("Filter tables, views, procs…")
         });
+        let studio_weak_for_schema = cx.weak_entity();
+        let filter_for_schema = schema_filter_input.clone();
+        let schema_explorer =
+            cx.new(|cx| SchemaExplorerView::new(studio_weak_for_schema, filter_for_schema, cx));
         let _schema_filter_sub =
             cx.subscribe(&schema_filter_input, |this, entity, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -1169,9 +1190,15 @@ impl StudioView {
             schema_filter_input,
             _schema_filter_sub,
             schema_filter_query: String::new(),
-            schema_rows: Vec::new(),
-            schema_matched_tables: 0,
-            schema_scroll_handle: UniformListScrollHandle::new(),
+            schema_rows: Arc::new(Vec::new()),
+            schema_rows_gen: 0,
+            schema_total_objects: 0,
+            schema_matched_objects: 0,
+            schema_counts: SchemaCategoryCounts::default(),
+            schema_expanded_categories: default_expanded_categories(),
+            schema_category_filter: SchemaCategoryFilter::All,
+            schema_explorer,
+            schema_pane_width: 312.0,
             synced_schema_key: None,
             app_icon,
             managing_workspaces: false,
@@ -1458,19 +1485,20 @@ impl StudioView {
         }
     }
 
-    fn current_schema_key(&self) -> Option<(String, usize, usize)> {
+    fn current_schema_key(&self) -> Option<(String, usize, usize, usize)> {
         let space_id = self.active_space_id()?;
-        let (schema_ptr, db_ptr) = self
+        let (schema_ptr, routines_ptr, db_ptr) = self
             .space_runtime
             .get(&space_id)
             .map(|rt| {
                 (
                     Arc::as_ptr(&rt.schema) as usize,
+                    Arc::as_ptr(&rt.routines) as usize,
                     Arc::as_ptr(&rt.databases) as usize,
                 )
             })
-            .unwrap_or((0, 0));
-        Some((space_id, schema_ptr, db_ptr))
+            .unwrap_or((0, 0, 0));
+        Some((space_id, schema_ptr, routines_ptr, db_ptr))
     }
 
     fn sync_schema_if_changed(&mut self) {
@@ -1561,9 +1589,18 @@ impl StudioView {
             .get(&space_id)
             .and_then(|rt| rt.cached_schema(Some(&db_name)))
         {
+            let cached_routines = self
+                .space_runtime
+                .get(&space_id)
+                .and_then(|rt| rt.cached_routines(Some(&db_name)))
+                .unwrap_or_default();
             if let Some(rt) = self.space_runtime.get_mut(&space_id) {
-                if !Arc::ptr_eq(&rt.schema, &cached) {
+                let changed =
+                    !Arc::ptr_eq(&rt.schema, &cached) || !Arc::ptr_eq(&rt.routines, &cached_routines);
+                if changed {
                     rt.schema = cached;
+                    rt.routines = cached_routines;
+                    rt.schema_loading = false;
                     self.expanded_tables.clear();
                 }
             }
@@ -1574,6 +1611,8 @@ impl StudioView {
         self.expanded_tables.clear();
         if let Some(rt) = self.space_runtime.get_mut(&space_id) {
             rt.schema = Arc::default();
+            rt.routines = Arc::default();
+            rt.schema_loading = true;
         }
         self.synced_schema_key = None;
         self.sync_schema_if_changed();
@@ -1582,32 +1621,48 @@ impl StudioView {
             .sessions
             .load_schema(space_id.clone(), Some(db_name.clone()));
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(schema)) = rx.await {
-                let _ = this.update(cx, |this, cx| {
-                    let schema_arc = Arc::new(schema);
-                    let still_matches = this.active_space_id().as_deref() == Some(space_id.as_str())
-                        && this
-                            .active_tab_database()
-                            .as_deref()
-                            .is_some_and(|cur| cur.eq_ignore_ascii_case(&db_name));
-                    {
-                        let rt = this.space_runtime.entry(space_id.clone()).or_default();
-                        if rt.connection_state() != ConnectionState::Connected {
-                            return;
+            let loaded = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                let still_matches = this.active_space_id().as_deref() == Some(space_id.as_str())
+                    && this
+                        .active_tab_database()
+                        .as_deref()
+                        .is_some_and(|cur| cur.eq_ignore_ascii_case(&db_name));
+                match loaded {
+                    Ok(Ok(loaded)) => {
+                        let schema_arc = Arc::new(loaded.tables);
+                        let routines_arc = Arc::new(loaded.routines);
+                        {
+                            let rt = this.space_runtime.entry(space_id.clone()).or_default();
+                            if rt.connection_state() != ConnectionState::Connected {
+                                rt.schema_loading = false;
+                                return;
+                            }
+                            rt.cache_schema(Some(&db_name), Arc::clone(&schema_arc));
+                            rt.cache_routines(Some(&db_name), Arc::clone(&routines_arc));
+                            if still_matches {
+                                rt.schema = schema_arc;
+                                rt.routines = routines_arc;
+                                rt.schema_loading = false;
+                            }
                         }
-                        rt.cache_schema(Some(&db_name), Arc::clone(&schema_arc));
                         if still_matches {
-                            rt.schema = schema_arc;
+                            this.expanded_tables.clear();
+                            this.synced_schema_key = None;
+                            this.sync_schema_if_changed();
+                            cx.notify();
                         }
                     }
-                    if still_matches {
-                        this.expanded_tables.clear();
-                        this.synced_schema_key = None;
-                        this.sync_schema_if_changed();
-                        cx.notify();
+                    _ => {
+                        if let Some(rt) = this.space_runtime.get_mut(&space_id) {
+                            rt.schema_loading = false;
+                        }
+                        if still_matches {
+                            cx.notify();
+                        }
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -1636,103 +1691,74 @@ impl StudioView {
         }
     }
 
+    fn is_active_space_mongodb(&self) -> bool {
+        self.state
+            .active_space()
+            .and_then(|s| self.catalog.find(&s.profile.provider_id))
+            .is_some_and(|p| p.dialect().eq_ignore_ascii_case("mongodb"))
+    }
+
     fn rebuild_schema_rows(&mut self) {
-        self.schema_rows.clear();
-        self.schema_matched_tables = 0;
+        self.schema_total_objects = 0;
+        self.schema_matched_objects = 0;
+        self.schema_counts = SchemaCategoryCounts::default();
+        self.schema_rows_gen = self.schema_rows_gen.wrapping_add(1);
 
         if !self.state.schema_pane_open {
-            self.schema_rows.shrink_to_fit();
+            self.schema_rows = Arc::new(Vec::new());
             return;
         }
 
         let Some(space_id) = self.active_space_id() else {
+            self.schema_rows = Arc::new(Vec::new());
             return;
         };
         let Some(rt) = self.space_runtime.get(&space_id) else {
+            self.schema_rows = Arc::new(Vec::new());
             return;
         };
 
-        let query = self.schema_filter_query.as_str();
-        let filtering = !query.is_empty();
-
-        self.schema_rows.reserve(rt.schema.len().min(512));
-
-        for table in rt.schema.iter() {
-            let qualified = if table.schema.trim().is_empty() {
-                table.name.clone()
-            } else {
-                format!("{}.{}", table.schema, table.name)
-            };
-            let table_matches = !filtering
-                || table.name.to_ascii_lowercase().contains(query)
-                || table.schema.to_ascii_lowercase().contains(query)
-                || qualified.to_ascii_lowercase().contains(query);
-
-            let matched_cols: Vec<usize> = if filtering && !table_matches {
-                table
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| c.name.to_ascii_lowercase().contains(query))
-                    .map(|(i, _)| i)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-
-            if !table_matches && matched_cols.is_empty() {
-                continue;
-            }
-
-            self.schema_matched_tables += 1;
-
-            let manually_expanded = self.expanded_tables.contains(&qualified);
-            let auto_expanded = filtering && !table_matches && !matched_cols.is_empty();
-            let expanded = manually_expanded || auto_expanded;
-
-            self.schema_rows.push(SchemaRow::Table {
-                key: SharedString::from(qualified),
-                schema: SharedString::from(table.schema.clone()),
-                table_name: SharedString::from(table.name.clone()),
-                is_view: table.kind == TableKind::View,
-                expanded,
-                col_count: SharedString::from(table.columns.len().to_string()),
-            });
-
-            if expanded {
-                let push_col = |rows: &mut Vec<SchemaRow>, col: &larik_data::ColumnSchema| {
-                    let is_pk = table
-                        .primary_key
-                        .iter()
-                        .any(|pk| pk.eq_ignore_ascii_case(&col.name));
-                    let is_fk = table
-                        .foreign_keys
-                        .iter()
-                        .any(|fk| fk.column.eq_ignore_ascii_case(&col.name));
-                    rows.push(SchemaRow::Column {
-                        name: SharedString::from(col.name.clone()),
-                        data_type: col.data_type.as_ref().map(|dt| SharedString::from(dt.clone())),
-                        is_pk,
-                        is_fk,
-                    });
-                };
-
-                if auto_expanded && !manually_expanded {
-                    for col_idx in matched_cols {
-                        if let Some(col) = table.columns.get(col_idx) {
-                            push_col(&mut self.schema_rows, col);
-                        }
-                    }
-                } else {
-                    for col in &table.columns {
-                        push_col(&mut self.schema_rows, col);
-                    }
-                }
-            }
-        }
+        let built = build_schema_rows(
+            &rt.schema,
+            &rt.routines,
+            &self.schema_expanded_categories,
+            &self.expanded_tables,
+            self.schema_category_filter,
+            &self.schema_filter_query,
+            self.is_active_space_mongodb(),
+        );
+        self.schema_rows = Arc::new(built.rows);
+        self.schema_total_objects = built.total_objects;
+        self.schema_matched_objects = built.matched_objects;
+        self.schema_counts = built.counts;
     }
 
-    fn toggle_schema_table(&mut self, key: &str, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_schema_category(
+        &mut self,
+        category: SchemaCategory,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.schema_expanded_categories.remove(&category) {
+            self.schema_expanded_categories.insert(category);
+        }
+        self.rebuild_schema_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn set_schema_category_filter(
+        &mut self,
+        filter: SchemaCategoryFilter,
+        cx: &mut Context<Self>,
+    ) {
+        if self.schema_category_filter == filter {
+            return;
+        }
+        self.schema_category_filter = filter;
+        self.rebuild_schema_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_schema_object(&mut self, key: &str, cx: &mut Context<Self>) {
         if !self.expanded_tables.remove(key) {
             self.expanded_tables.insert(key.to_string());
         }
@@ -1740,7 +1766,84 @@ impl StudioView {
         cx.notify();
     }
 
-    fn clear_schema_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn collapse_all_schema_objects(&mut self, cx: &mut Context<Self>) {
+        if self.expanded_tables.is_empty() {
+            return;
+        }
+        self.expanded_tables.clear();
+        self.rebuild_schema_rows();
+        cx.notify();
+    }
+
+    pub(crate) fn refresh_active_schema(&mut self, cx: &mut Context<Self>) {
+        let Some(space_id) = self.active_space_id() else {
+            return;
+        };
+        let is_connected = self
+            .space_runtime
+            .get(&space_id)
+            .is_some_and(|rt| rt.connection_state() == ConnectionState::Connected);
+        if !is_connected {
+            return;
+        }
+        let target_db = self.active_tab_database();
+        if let Some(rt) = self.space_runtime.get_mut(&space_id) {
+            rt.invalidate_schema_cache(target_db.as_deref());
+            rt.schema_loading = true;
+        }
+        cx.notify();
+
+        let rx = self
+            .sessions
+            .load_schema(space_id.clone(), target_db.clone());
+        cx.spawn(async move |this, cx| {
+            let loaded = rx.await;
+            let _ = this.update(cx, |this, cx| {
+                let still_matches = this.active_space_id().as_deref() == Some(space_id.as_str())
+                    && match (this.active_tab_database().as_deref(), target_db.as_deref()) {
+                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                        (None, None) => true,
+                        _ => false,
+                    };
+                match loaded {
+                    Ok(Ok(loaded)) => {
+                        let schema_arc = Arc::new(loaded.tables);
+                        let routines_arc = Arc::new(loaded.routines);
+                        {
+                            let rt = this.space_runtime.entry(space_id.clone()).or_default();
+                            if rt.connection_state() != ConnectionState::Connected {
+                                rt.schema_loading = false;
+                                return;
+                            }
+                            rt.cache_schema(target_db.as_deref(), Arc::clone(&schema_arc));
+                            rt.cache_routines(target_db.as_deref(), Arc::clone(&routines_arc));
+                            if still_matches {
+                                rt.schema = schema_arc;
+                                rt.routines = routines_arc;
+                                rt.schema_loading = false;
+                            }
+                        }
+                        if still_matches {
+                            this.synced_schema_key = None;
+                            this.sync_schema_if_changed();
+                            cx.notify();
+                        }
+                    }
+                    _ => {
+                        if let Some(rt) = this.space_runtime.get_mut(&space_id) {
+                            rt.schema_loading = false;
+                        }
+                        if still_matches {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn clear_schema_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.schema_filter_query.is_empty() {
             return;
         }
@@ -1749,6 +1852,102 @@ impl StudioView {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.rebuild_schema_rows();
         cx.notify();
+    }
+
+    pub(crate) fn open_object_definition(
+        &mut self,
+        schema: Option<String>,
+        name: String,
+        kind: SchemaObjectKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space_id) = self.active_space_id() else {
+            return;
+        };
+        let is_connected = self
+            .space_runtime
+            .get(&space_id)
+            .is_some_and(|rt| rt.connection_state() == ConnectionState::Connected);
+        if !is_connected {
+            return;
+        }
+        let database = self.active_tab_database();
+        let display_name = match schema.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => format!("{s}.{name}"),
+            None => name.clone(),
+        };
+        let loading_sql = format!("-- Loading {} definition for {display_name}…\n", kind.label());
+        let tab_id = Uuid::new_v4().to_string();
+
+        if let Some(space) = self.state.spaces.iter_mut().find(|s| s.id == space_id) {
+            space.insert_new_tab(TabState {
+                id: tab_id.clone(),
+                title: display_name.clone(),
+                database: database.clone(),
+                content: loading_sql,
+                is_pinned: false,
+                group_id: None,
+                last_accessed_at: now_rfc3339(),
+            });
+            space.active_tab_id = Some(tab_id.clone());
+        }
+
+        self.tab_add_gen = self.tab_add_gen.wrapping_add(1);
+        self.recent_tab_anim = Some((tab_id.clone(), self.tab_add_gen));
+        self.tab_switch_gen = self.tab_switch_gen.wrapping_add(1);
+        self.history_page = None;
+        self.rail_context_menu = None;
+        self.cancel_result_rename(cx);
+        self.sync_editor_from_active_tab(window, cx);
+        self.editor_state.update(cx, |ed, cx| ed.focus(window, cx));
+        self.persist(cx);
+        cx.notify();
+
+        let rx = self.sessions.load_object_definition(
+            space_id.clone(),
+            database,
+            schema,
+            name,
+            kind,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let final_sql = match outcome {
+                    Ok(Ok(Some(definition))) => script_as_alter(&definition),
+                    Ok(Ok(None)) => format!(
+                        "-- Definition for {display_name} is not available (it may be encrypted or inaccessible).\n"
+                    ),
+                    Ok(Err(err)) => format!(
+                        "-- Failed to load {} definition for {display_name}:\n-- {err}\n",
+                        kind.label()
+                    ),
+                    Err(_) => format!(
+                        "-- Cancelled loading {} definition for {display_name}.\n",
+                        kind.label()
+                    ),
+                };
+
+                let mut updated = false;
+                if let Some(space) = this.state.spaces.iter_mut().find(|s| s.id == space_id) {
+                    if let Some(tab) = space.tabs.iter_mut().find(|t| t.id == tab_id) {
+                        tab.content = final_sql;
+                        tab.last_accessed_at = now_rfc3339();
+                        updated = true;
+                    }
+                }
+                if updated {
+                    if this.active_tab_id().as_deref() == Some(tab_id.as_str()) {
+                        this.sync_editor_from_active_tab(window, cx);
+                        this.editor_state.update(cx, |ed, cx| ed.focus(window, cx));
+                    }
+                    this.persist(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn sync_editor_from_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1902,6 +2101,7 @@ impl StudioView {
         self.rail_context_menu = None;
         self.hovered_tab_id = None;
         self.expanded_tables.clear();
+        self.schema_category_filter = SchemaCategoryFilter::All;
         self.close_db_palette(cx);
         self.cancel_rename(cx);
         self.cancel_group_rename(cx);
@@ -1959,6 +2159,7 @@ impl StudioView {
         self.ensure_active_space_in_footer_window();
         self.rail_context_menu = None;
         self.expanded_tables.clear();
+        self.schema_category_filter = SchemaCategoryFilter::All;
         self.history_page = None;
         self.sync_editor_from_active_tab(window, cx);
         self.sync_database_for_active_tab(cx);
@@ -2620,6 +2821,7 @@ impl StudioView {
                 .map(|s| s.id.clone());
             self.state.active_space_id = next_id;
             self.expanded_tables.clear();
+            self.schema_category_filter = SchemaCategoryFilter::All;
             self.rail_context_menu = None;
             self.sync_editor_from_active_tab(window, cx);
             self.sync_database_for_active_tab(cx);
@@ -2654,6 +2856,7 @@ impl StudioView {
                     Ok(Ok(outcome)) => {
                         let initial_db = outcome.initial_database.clone();
                         let schema_arc = Arc::new(outcome.schema);
+                        let routines_arc = Arc::new(outcome.routines);
                         let rt = this.space_runtime.entry(space_id.clone()).or_default();
                         rt.state = Some(ConnectionState::Connected);
                         rt.server_version = outcome.server_version.map(SharedString::from);
@@ -2661,6 +2864,10 @@ impl StudioView {
                         rt.schema = Arc::clone(&schema_arc);
                         rt.schema_cache.clear();
                         rt.cache_schema(initial_db.as_deref(), schema_arc);
+                        rt.routines = Arc::clone(&routines_arc);
+                        rt.routines_cache.clear();
+                        rt.cache_routines(initial_db.as_deref(), routines_arc);
+                        rt.schema_loading = false;
                         rt.last_error = None;
 
                         if let Some(ref db) = initial_db {
@@ -2733,6 +2940,9 @@ impl StudioView {
         rt.databases = Arc::default();
         rt.schema = Arc::default();
         rt.schema_cache.clear();
+        rt.routines = Arc::default();
+        rt.routines_cache.clear();
+        rt.schema_loading = false;
         rt.server_version = None;
         rt.last_error = None;
         self.expanded_tables.clear();
@@ -3117,6 +3327,9 @@ impl StudioView {
             PaletteAction::ToggleSchemaPane => {
                 self.history_page = None;
                 self.toggle_schema_pane(cx);
+            }
+            PaletteAction::RefreshSchema => {
+                self.refresh_active_schema(cx);
             }
             PaletteAction::ToggleNotesPane => {
                 self.history_page = None;
@@ -3989,7 +4202,7 @@ impl StudioView {
         }
     }
 
-    fn active_editor_language(&self) -> Arc<dyn EditorLanguage> {
+    pub(crate) fn active_editor_language(&self) -> Arc<dyn EditorLanguage> {
         self.state
             .active_space()
             .and_then(|s| self.catalog.find(&s.profile.provider_id))
@@ -5347,7 +5560,7 @@ impl StudioView {
         self.set_theme(next, window, cx);
     }
 
-    fn toggle_schema_pane(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_schema_pane(&mut self, cx: &mut Context<Self>) {
         self.state.schema_pane_open = !self.state.schema_pane_open;
         if self.state.schema_pane_open {
             self.dismiss_rail_peek(true, cx);
@@ -5357,7 +5570,12 @@ impl StudioView {
         cx.notify();
     }
 
-    fn insert_into_editor(&mut self, snippet: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn insert_into_editor(
+        &mut self,
+        snippet: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.editor_state.update(cx, |ed, cx| {
             ed.insert(&snippet, window, cx);
             ed.focus(window, cx);
@@ -6101,6 +6319,58 @@ impl Render for StudioView {
                                     ))
                                 })
                                 .when(self.history_page.is_none(), |col| {
+                                    let main_surface = self
+                                        .render_main_surface(
+                                            active_space,
+                                            active_tab,
+                                            space_rt,
+                                            tab_rt,
+                                            active_table_state.as_ref(),
+                                            arc,
+                                            palette,
+                                            window,
+                                            cx,
+                                        )
+                                        .into_any_element();
+                                    let workspace_center: AnyElement = if self.state.schema_pane_open {
+                                        let schema_width =
+                                            self.schema_pane_width.clamp(240.0, 560.0);
+                                        let weak = cx.entity().downgrade();
+                                        let schema_drawer = self
+                                            .render_schema_drawer(
+                                                active_space,
+                                                active_tab,
+                                                space_rt,
+                                                arc,
+                                                palette,
+                                                cx,
+                                            )
+                                            .into_any_element();
+                                        h_resizable("schema-workspace-split")
+                                            .on_resize(move |state, _window, cx| {
+                                                if let Some(&width) = state.read(cx).sizes().first() {
+                                                    let next = f32::from(width).clamp(240.0, 560.0);
+                                                    let _ = weak.update(cx, |this, _cx| {
+                                                        this.schema_pane_width = next;
+                                                    });
+                                                }
+                                            })
+                                            .child(
+                                                resizable_panel()
+                                                    .fixed()
+                                                    .size(px(schema_width))
+                                                    .size_range(px(240.0)..px(560.0))
+                                                    .child(schema_drawer),
+                                            )
+                                            .child(
+                                                resizable_panel()
+                                                    .size_range(px(320.0)..Pixels::MAX)
+                                                    .child(main_surface),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        main_surface
+                                    };
                                     col.child(
                                         div()
                                             .flex()
@@ -6110,27 +6380,13 @@ impl Render for StudioView {
                                             .min_h_0()
                                             .w_full()
                                             .overflow_hidden()
-                                            .when(self.state.schema_pane_open, |row| {
-                                                row.child(self.render_schema_drawer(
-                                                    active_space,
-                                                    active_tab,
-                                                    space_rt,
-                                                    arc,
-                                                    palette,
-                                                    cx,
-                                                ))
-                                            })
-                                            .child(self.render_main_surface(
-                                                active_space,
-                                                active_tab,
-                                                space_rt,
-                                                tab_rt,
-                                                active_table_state.as_ref(),
-                                                arc,
-                                                palette,
-                                                window,
-                                                cx,
-                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .h_full()
+                                                    .child(workspace_center),
+                                            )
                                             .when(self.state.notes_pane_open, |row| {
                                                 let lang = self.active_editor_language();
                                                 row.child(render_notes_pane(
@@ -10572,374 +10828,40 @@ impl StudioView {
         palette: StudioPalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let total_tables = space_rt.schema.len();
-        let count_label = if self.schema_filter_query.is_empty() {
-            total_tables.to_string()
-        } else {
-            format!("{} / {total_tables}", self.schema_matched_tables)
-        };
-        let has_filter = !self.schema_filter_query.is_empty();
         let active_db = active_tab
             .and_then(|t| t.database.as_deref())
-            .or_else(|| active_space.and_then(|s| s.active_database.as_deref()))
-            .map(str::to_string);
+            .or_else(|| active_space.and_then(|s| s.active_database.as_deref()));
 
-        let drawer = v_flex()
-            .w(px(284.0))
-            .h_full()
-            .flex_shrink_0()
-            .rounded_tl(px(11.0))
-            .bg(arc.canvas_surface)
-            .border_r_1()
-            .border_color(palette.hairline_subtle)
-            .child(
-                h_flex()
-                    .h(px(38.0))
-                    .px_3()
-                    .border_b_1()
-                    .border_color(palette.hairline_subtle)
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .items_center()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child("Schema"),
-                            )
-                            .when_some(active_db, |row, db| {
-                                row.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(palette.text_muted)
-                                        .truncate()
-                                        .child(format!("· {db}")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(palette.subtle_fill)
-                                    .text_size(px(10.5))
-                                    .text_color(palette.text_muted)
-                                    .child(count_label),
-                            ),
-                    )
-                    .child(
-                        Button::new("close-schema-drawer")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::X)
-                            .tooltip("Close schema peek (Ctrl+K)")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_schema_pane(cx);
-                            })),
-                    ),
-            )
-            .when(total_tables > 0, |el| {
-                el.child(
-                    h_flex()
-                        .px_2p5()
-                        .py_1p5()
-                        .gap_1p5()
-                        .items_center()
-                        .border_b_1()
-                        .border_color(palette.hairline_subtle)
-                        .child(
-                            Icon::new(IconName::Search)
-                                .size(px(12.5))
-                                .text_color(palette.text_muted),
-                        )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.schema_filter_input)
-                                    .xsmall()
-                                    .appearance(false),
-                            ),
-                        )
-                        .when(has_filter, |bar| {
-                            bar.child(
-                                Button::new("clear-schema-filter")
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::X)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.clear_schema_filter(window, cx);
-                                    })),
-                            )
-                        }),
-                )
-            })
-            .child(if total_tables == 0 {
-                div()
-                    .flex_1()
-                    .p_4()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child("Connect a workspace to browse tables and columns.")
-                    .into_any_element()
-            } else if self.schema_rows.is_empty() {
-                div()
-                    .flex_1()
-                    .p_4()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .child("No tables or columns match your filter.")
-                    .into_any_element()
-            } else {
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        uniform_list(
-                            "schema-uniform-list",
-                            self.schema_rows.len(),
-                            cx.processor(move |this, range: Range<usize>, _window, cx| {
-                                let mono_font = cx.theme().mono_font_family.clone();
-                                let mut items = Vec::with_capacity(range.len());
-                                for idx in range {
-                                    if let Some(row) = this.schema_rows.get(idx) {
-                                        items.push(this.render_schema_row(
-                                            idx,
-                                            row,
-                                            palette,
-                                            &mono_font,
-                                            cx,
-                                        ));
-                                    }
-                                }
-                                items
-                            }),
-                        )
-                        .size_full()
-                        .px_1p5()
-                        .py_1()
-                        .track_scroll(&self.schema_scroll_handle),
-                    )
-                    .child(Scrollbar::vertical(&self.schema_scroll_handle))
-                    .into_any_element()
+        let sync = SchemaExplorerSync {
+            rows: &self.schema_rows,
+            rows_gen: self.schema_rows_gen,
+            connection_state: space_rt.connection_state(),
+            active_db,
+            is_mongodb: self.is_active_space_mongodb(),
+            is_loading: space_rt.schema_loading,
+            total_objects: self.schema_total_objects,
+            matched_objects: self.schema_matched_objects,
+            counts: self.schema_counts,
+            category_filter: self.schema_category_filter,
+            has_filter: !self.schema_filter_query.is_empty(),
+            has_expanded_objects: !self.expanded_tables.is_empty(),
+            arc,
+            palette,
+        };
+        if self.schema_explorer.read(cx).needs_sync(&sync) {
+            self.schema_explorer.update(cx, |view, cx| {
+                view.sync(sync, cx);
             });
-
-        animate_drawer_enter(drawer, "schema-drawer-enter", -12.0)
-    }
-
-    fn render_schema_row(
-        &self,
-        idx: usize,
-        row: &SchemaRow,
-        palette: StudioPalette,
-        mono_font: &SharedString,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        match row {
-            SchemaRow::Table {
-                key,
-                schema,
-                table_name,
-                is_view,
-                expanded,
-                col_count,
-            } => {
-                let key_toggle = key.clone();
-                let schema_select = schema.clone();
-                let table_select = table_name.clone();
-                let key_label = key.clone();
-                let col_count_label = col_count.clone();
-                let is_view = *is_view;
-                let expanded = *expanded;
-
-                h_flex()
-                    .id(("schema-row", idx))
-                    .group("schema-tbl")
-                    .h(px(28.0))
-                    .w_full()
-                    .px_1p5()
-                    .rounded(px(5.0))
-                    .items_center()
-                    .justify_between()
-                    .gap_1()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.subtle_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_schema_table(key_toggle.as_ref(), cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1p5()
-                            .items_center()
-                            .child(
-                                Icon::new(if expanded {
-                                    IconName::ChevronDown
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(px(12.0))
-                                .text_color(palette.text_muted),
-                            )
-                            .child(
-                                Icon::new(if is_view {
-                                    IconName::Eye
-                                } else {
-                                    IconName::Table2
-                                })
-                                .size(px(12.0))
-                                .text_color(palette.accent),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(palette.text_primary)
-                                    .child(key_label),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_shrink_0()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(palette.text_muted)
-                                    .child(col_count_label),
-                            )
-                            .child(
-                                div()
-                                    .id(("schema-play", idx))
-                                    .size(px(20.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .opacity(0.0)
-                                    .group_hover("schema-tbl", |s| s.opacity(1.0))
-                                    .hover(|s| s.bg(palette.accent_soft))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        let lang = this.active_editor_language();
-                                        let schema_opt = (!schema_select.is_empty())
-                                            .then_some(schema_select.as_ref());
-                                        let stmt = lang.preview_statement(
-                                            schema_opt,
-                                            table_select.as_ref(),
-                                            100,
-                                        );
-                                        let sql = format!("\n{stmt}\n");
-                                        this.insert_into_editor(sql, window, cx);
-                                    }))
-                                    .child(
-                                        Icon::new(IconName::Play)
-                                            .size(px(11.0))
-                                            .text_color(palette.accent),
-                                    ),
-                            ),
-                    )
-                    .into_any_element()
-            }
-            SchemaRow::Column {
-                name,
-                data_type,
-                is_pk,
-                is_fk,
-            } => {
-                let col_insert = name.clone();
-                let col_label = name.clone();
-                let dt_opt = data_type.clone();
-                let is_pk = *is_pk;
-                let is_fk = *is_fk;
-
-                h_flex()
-                    .id(("schema-row", idx))
-                    .h(px(28.0))
-                    .w_full()
-                    .pl_6()
-                    .pr_2()
-                    .rounded(px(5.0))
-                    .items_center()
-                    .justify_between()
-                    .gap_1p5()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(palette.subtle_hover))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.insert_into_editor(col_insert.to_string(), window, cx);
-                    }))
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(col_label),
-                            )
-                            .when(is_pk, |d| {
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1()
-                                        .rounded(px(3.0))
-                                        .bg(palette.warning.opacity(0.18))
-                                        .text_size(px(10.0))
-                                        .text_color(palette.warning)
-                                        .child("PK"),
-                                )
-                            })
-                            .when(is_fk, |d| {
-                                d.child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1()
-                                        .rounded(px(3.0))
-                                        .bg(palette.accent_soft)
-                                        .text_size(px(10.0))
-                                        .text_color(palette.accent)
-                                        .child("FK"),
-                                )
-                            }),
-                    )
-                    .when_some(dt_opt, |d, dt| {
-                        d.child(
-                            div()
-                                .flex_shrink_0()
-                                .text_size(px(10.5))
-                                .font_family(mono_font.clone())
-                                .text_color(palette.text_muted)
-                                .child(dt),
-                        )
-                    })
-                    .into_any_element()
-            }
         }
+
+        let cached_style = StyleRefinement::default().size_full();
+        animate_drawer_enter(
+            div()
+                .size_full()
+                .child(self.schema_explorer.clone().cached(cached_style)),
+            "schema-drawer-enter",
+            -12.0,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -11081,7 +11003,7 @@ impl StudioView {
                                     .size(px(10.5))
                                     .text_color(palette.text_muted),
                             )
-                            .child("Ctrl+P"),
+                            .child("Ctrl+K"),
                     )
                     .child(
                         div()
