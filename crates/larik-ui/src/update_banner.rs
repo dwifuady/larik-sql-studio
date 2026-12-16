@@ -628,8 +628,8 @@ impl StudioView {
                 .await;
             match outcome {
                 Ok(()) => {
-                    let _ = this.update(cx, |this, _cx| {
-                        this.flush_before_update_exit();
+                    let _ = this.update(cx, |this, cx| {
+                        this.flush_before_update_exit(cx);
                     });
                     cx.update(|cx| cx.quit());
                 }

@@ -12,21 +12,22 @@ use gpui_kit::base::MotionReveal;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, Enter, IndentInline, Input, InputEditsEvent, InputEvent, InputState,
-    Position, ShowCompletions, TextareaState,
+    Position, Rope, ShowCompletions, TextareaState,
 };
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::table::{DataTable, TableEvent, TableState};
+use gpui_kit::component::table::TableEvent;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, ClipboardItem, Context,
     ElementId, Entity, FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _,
-    IntoElement, KeyBinding, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, TouchPhase, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowControlArea, WindowOptions, div, px, rgb, size, transparent_black,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, TouchPhase,
+    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowOptions, div, px,
+    rgb, size, transparent_black,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
@@ -48,6 +49,53 @@ const SPACE_SWIPE_THRESHOLD_PX: f32 = 48.0;
 const SPACE_SWIPE_IDLE_RESET_MS: u64 = 180;
 const SPACE_SWIPE_COOLDOWN_MS: u64 = 380;
 const SPACE_SWIPE_LINE_PX: f32 = 28.0;
+const EDITOR_SYNC_DEBOUNCE_MS: u64 = 450;
+
+pub(crate) struct EditorCursorPositionView {
+    editor_state: Entity<EditorState>,
+    last_pos: Position,
+    _sub: Subscription,
+}
+
+impl EditorCursorPositionView {
+    pub(crate) fn new(editor_state: Entity<EditorState>, cx: &mut Context<Self>) -> Self {
+        let last_pos = editor_state.read(cx).cursor_position();
+        let _sub = cx.observe(&editor_state, |this, ed, cx| {
+            let next = ed.read(cx).cursor_position();
+            if next != this.last_pos {
+                this.last_pos = next;
+                cx.notify();
+            }
+        });
+        Self {
+            editor_state,
+            last_pos,
+            _sub,
+        }
+    }
+}
+
+impl Render for EditorCursorPositionView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pos = self.editor_state.read(cx).cursor_position();
+        self.last_pos = pos;
+        div().child(format!("Ln {}, Col {}", pos.line + 1, pos.character + 1))
+    }
+}
+
+pub(crate) fn rope_equals_str(rope: &Rope, expected: &str) -> bool {
+    if rope.len() != expected.len() {
+        return false;
+    }
+    let mut rest = expected;
+    for chunk in rope.chunks() {
+        if !rest.starts_with(chunk) {
+            return false;
+        }
+        rest = &rest[chunk.len()..];
+    }
+    rest.is_empty()
+}
 
 #[derive(Debug, Default)]
 struct SpaceSwipeGesture {
@@ -470,6 +518,10 @@ use crate::grid_actions_ui::{
     ActiveCellEditor, GridContextMenu, GridPreviewState, GridStatusToast, PreviewMode,
     ReferenceEditorModal, SaveReviewModal,
 };
+use crate::grid_autoscroll::{
+    AutoscrollMoveOutcome, GridAutoscrollState, render_grid_autoscroll_overlay,
+    start_grid_autoscroll, tick_grid_autoscroll,
+};
 use crate::history_page::{HistoryPageState, HistorySegment, render_history_page};
 use crate::mcp_bridge::{McpBridgeCommand, start_mcp_pipe_server};
 use crate::mcp_page::{AgentClientKind, PendingMcpApproval, render_mcp_approval_modal};
@@ -484,6 +536,7 @@ use crate::notes_ui::{
     render_notes_pane, render_notes_toolbar_button, render_tab_note_badge,
 };
 use crate::popout_tab::{PopoutLiveContext, PopoutTabInit, PopoutTabView};
+use crate::result_grid::ResultGridState;
 use crate::results_table::ResultTableDelegate;
 use crate::schema_explorer::{
     SchemaCategory, SchemaCategoryCounts, SchemaCategoryFilter, SchemaExplorerSync,
@@ -900,12 +953,15 @@ pub struct StudioView {
 
     pub(crate) space_runtime: HashMap<String, SpaceRuntime>,
     pub(crate) tab_runtime: HashMap<String, TabRuntime>,
-    pub(crate) result_tables: HashMap<String, Entity<TableState<ResultTableDelegate>>>,
+    pub(crate) result_tables: HashMap<String, Entity<ResultGridState>>,
     pub(crate) result_table_subs: HashMap<String, Subscription>,
     virtual_reference_cache: HashMap<(String, String), Arc<Vec<VirtualReference>>>,
     virtual_reference_generation: u64,
 
     editor_state: Entity<EditorState>,
+    editor_cursor_view: Entity<EditorCursorPositionView>,
+    editor_dirty: bool,
+    editor_sync_gen: u64,
     completion_snapshot: Arc<RwLock<CompletionSnapshot>>,
     pending_post_insert: Arc<RwLock<HashMap<String, PostInsertAction>>>,
     _editor_sub: Subscription,
@@ -961,6 +1017,7 @@ pub struct StudioView {
     copied_toast: bool,
 
     pub(crate) grid_context_menu: Option<GridContextMenu>,
+    pub(crate) grid_autoscroll: Option<GridAutoscrollState>,
     pub(crate) grid_status_toast: Option<GridStatusToast>,
     pub(crate) cell_editor: Option<ActiveCellEditor>,
     pub(crate) save_review_modal: Option<SaveReviewModal>,
@@ -1047,23 +1104,38 @@ impl StudioView {
             ed
         });
 
+        let editor_cursor_view = cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
+
         let _editor_sub = cx.subscribe(&editor_state, |this, entity, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.suppress_editor_sync {
-                let text = entity.read(cx).value().to_string();
-                let mut changed_tab: Option<(String, String)> = None;
-                if let Some(tab) = this
-                    .state
-                    .active_space_mut()
-                    .and_then(|s| s.active_tab_mut())
-                {
-                    let old_text = std::mem::replace(&mut tab.content, text.clone());
-                    tab.last_accessed_at = now_rfc3339();
-                    changed_tab = Some((tab.id.clone(), old_text));
+                this.editor_dirty = true;
+                let mut should_notify = this.status_notice.take().is_some();
+                let has_anchored_notes = this.active_tab_id().is_some_and(|tid| {
+                    this.notes_by_tab.get(&tid).is_some_and(|list| {
+                        list.iter()
+                            .any(|n| !n.record.anchor.is_tab && n.state != NoteAnchorState::Lost)
+                    })
+                });
+                if has_anchored_notes {
+                    let text = entity.read(cx).text().to_string();
+                    let mut changed_tab: Option<(String, String)> = None;
+                    if let Some(tab) = this
+                        .state
+                        .active_space_mut()
+                        .and_then(|s| s.active_tab_mut())
+                    {
+                        let old_text = std::mem::replace(&mut tab.content, text.clone());
+                        tab.last_accessed_at = now_rfc3339();
+                        changed_tab = Some((tab.id.clone(), old_text));
+                    }
+                    if let Some((tab_id, old_text)) = changed_tab {
+                        this.editor_dirty = false;
+                        this.rebase_tab_notes(&tab_id, &old_text, &text, cx);
+                        should_notify = true;
+                    }
                 }
-                if let Some((tab_id, old_text)) = changed_tab {
-                    this.status_notice = None;
-                    this.rebase_tab_notes(&tab_id, &old_text, &text, cx);
-                    this.persist(cx);
+                this.schedule_editor_flush(cx);
+                if should_notify {
                     cx.notify();
                 }
             }
@@ -1181,6 +1253,9 @@ impl StudioView {
             virtual_reference_cache: HashMap::new(),
             virtual_reference_generation: 0,
             editor_state,
+            editor_cursor_view,
+            editor_dirty: false,
+            editor_sync_gen: 0,
             completion_snapshot,
             pending_post_insert,
             _editor_sub,
@@ -1233,6 +1308,7 @@ impl StudioView {
             modal: None,
             copied_toast: false,
             grid_context_menu: None,
+            grid_autoscroll: None,
             grid_status_toast: None,
             cell_editor: None,
             save_review_modal: None,
@@ -1361,7 +1437,45 @@ impl StudioView {
         .detach();
     }
 
+    fn flush_active_editor_content(&mut self, cx: &App) -> bool {
+        if !self.editor_dirty {
+            return false;
+        }
+        self.editor_dirty = false;
+        let text = self.editor_state.read(cx).text().to_string();
+        if let Some(tab) = self
+            .state
+            .active_space_mut()
+            .and_then(|s| s.active_tab_mut())
+        {
+            if tab.content != text {
+                tab.content = text;
+                tab.last_accessed_at = now_rfc3339();
+                return true;
+            }
+        }
+        false
+    }
+
+    fn schedule_editor_flush(&mut self, cx: &mut Context<Self>) {
+        self.editor_sync_gen = self.editor_sync_gen.wrapping_add(1);
+        let sync_gen = self.editor_sync_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(EDITOR_SYNC_DEBOUNCE_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.editor_sync_gen == sync_gen {
+                    this.flush_active_editor_content(cx);
+                    this.persist(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn flush_on_window_close(&mut self, window: &Window, cx: &App) -> Vec<AnyWindowHandle> {
+        self.flush_active_editor_content(cx);
         if let Some(placement) = Self::capture_window_placement(window, cx) {
             self.state.window_placement = Some(placement);
         }
@@ -1370,7 +1484,8 @@ impl StudioView {
         self.popped_out_tabs.drain().map(|(_, h)| h).collect()
     }
 
-    pub(crate) fn flush_before_update_exit(&mut self) {
+    pub(crate) fn flush_before_update_exit(&mut self, cx: &App) {
+        self.flush_active_editor_content(cx);
         self.flush_pending_notes();
         let _ = self.store.save_snapshot_only(&self.state, &self.catalog);
     }
@@ -1862,6 +1977,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_active_editor_content(cx);
         let Some(space_id) = self.active_space_id() else {
             return;
         };
@@ -1951,6 +2067,7 @@ impl StudioView {
     }
 
     fn sync_editor_from_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor_dirty = false;
         let content = self
             .state
             .active_space()
@@ -1958,7 +2075,7 @@ impl StudioView {
             .map(|t| t.content.clone())
             .unwrap_or_default();
 
-        if self.editor_state.read(cx).value().as_ref() != content.as_str() {
+        if !rope_equals_str(self.editor_state.read(cx).text(), content.as_str()) {
             self.suppress_editor_sync = true;
             self.editor_state.update(cx, |ed, cx| {
                 ed.set_value(content, window, cx);
@@ -1973,7 +2090,7 @@ impl StudioView {
         result: &Arc<QueryResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<TableState<ResultTableDelegate>> {
+    ) -> Entity<ResultGridState> {
         if let Some(existing) = self.result_tables.get(result_id).cloned() {
             let needs_update = !existing.read(cx).delegate().is_same_result(result);
             if needs_update {
@@ -1991,14 +2108,7 @@ impl StudioView {
 
         let res_clone = Arc::clone(result);
         let table = cx.new(|cx| {
-            TableState::new(ResultTableDelegate::from_result(res_clone), window, cx)
-                .col_resizable(true)
-                .col_movable(true)
-                .sortable(false)
-                .cell_selectable(true)
-                .row_selectable(false)
-                .col_selectable(true)
-                .row_header(false)
+            ResultGridState::new(ResultTableDelegate::from_result(res_clone), window, cx)
         });
         self.ensure_table_schema_metadata(&table, cx);
         let rid = result_id.to_string();
@@ -2075,6 +2185,7 @@ impl StudioView {
     }
 
     fn switch_space(&mut self, space_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         if self.state.active_space_id.as_deref() == Some(space_id.as_str()) {
             self.workspace_dropdown_open = false;
             self.rail_context_menu = None;
@@ -2169,6 +2280,7 @@ impl StudioView {
     }
 
     fn open_manage_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         self.dismiss_rail_peek(true, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
@@ -2202,6 +2314,7 @@ impl StudioView {
     }
 
     fn open_settings_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         self.open_settings_section(SettingsSection::Appearance, window, cx);
     }
 
@@ -3460,6 +3573,50 @@ impl StudioView {
         self.new_tab_with_content(database, String::new(), window, cx);
     }
 
+    pub(crate) fn open_table_preview_in_new_tab(
+        &mut self,
+        schema: Option<&str>,
+        table_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.flush_active_editor_content(cx);
+        let lang = self.active_editor_language();
+        let stmt = lang.preview_statement(schema, table_name, 100);
+        let title = match schema.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => format!("{s}.{table_name}"),
+            None => table_name.to_string(),
+        };
+        let database = self.active_tab_database();
+        let tab_id = Uuid::new_v4().to_string();
+
+        if let Some(space) = self.state.active_space_mut() {
+            let bound_db = database.or_else(|| space.active_tab_database());
+            space.insert_new_tab(TabState {
+                id: tab_id.clone(),
+                title,
+                database: bound_db,
+                content: stmt,
+                is_pinned: false,
+                group_id: None,
+                last_accessed_at: now_rfc3339(),
+            });
+            space.active_tab_id = Some(tab_id.clone());
+        }
+
+        self.tab_add_gen = self.tab_add_gen.wrapping_add(1);
+        self.recent_tab_anim = Some((tab_id, self.tab_add_gen));
+        self.tab_switch_gen = self.tab_switch_gen.wrapping_add(1);
+        self.history_page = None;
+        self.rail_context_menu = None;
+        self.cancel_result_rename(cx);
+        self.sync_editor_from_active_tab(window, cx);
+        self.sync_database_for_active_tab(cx);
+        self.editor_state.update(cx, |ed, cx| ed.focus(window, cx));
+        self.persist(cx);
+        cx.notify();
+    }
+
     fn new_tab_with_content(
         &mut self,
         database: Option<String>,
@@ -3467,6 +3624,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_active_editor_content(cx);
         let title = self.state.next_query_title();
         let tab_id = Uuid::new_v4().to_string();
 
@@ -3498,6 +3656,7 @@ impl StudioView {
     }
 
     fn switch_tab(&mut self, tab_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         let was_history = self.history_page.take().is_some();
         self.rail_context_menu = None;
         if self.active_tab_id().as_deref() == Some(tab_id.as_str()) {
@@ -3821,6 +3980,7 @@ impl StudioView {
     }
 
     fn pop_out_tab(&mut self, tab_id: String, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         self.rail_context_menu = None;
         if self.is_tab_popped_out(&tab_id) {
             self.focus_popout_tab(&tab_id, cx);
@@ -3982,6 +4142,7 @@ impl StudioView {
     }
 
     fn archive_tab(&mut self, tab_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.flush_active_editor_content(cx);
         self.rail_context_menu = None;
         if let Some(handle) = self.popped_out_tabs.remove(&tab_id) {
             cx.defer(move |cx| {
@@ -4069,6 +4230,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_active_editor_content(cx);
         let Some(pos) = self
             .state
             .archived_tabs
@@ -4270,6 +4432,7 @@ impl StudioView {
         if self.managing_workspaces || self.managing_settings || self.history_page.is_some() {
             return;
         }
+        self.flush_active_editor_content(cx);
         let Some(space_id) = self.state.active_space().map(|s| s.id.clone()) else {
             return;
         };
@@ -4654,6 +4817,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.flush_active_editor_content(cx);
         self.dismiss_rail_peek(false, cx);
         self.workspace_dropdown_open = false;
         self.db_dropdown_open = false;
@@ -4787,6 +4951,28 @@ impl StudioView {
             }
             cx.notify();
         }
+    }
+
+    pub(crate) fn open_history_run_in_new_tab(
+        &mut self,
+        run: RunLogRecord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(space_id) = run.space_id.clone().filter(|id| {
+            self.state.spaces.iter().any(|s| &s.id == id)
+        }) else {
+            if let Some(h) = self.history_page.as_mut() {
+                h.banner_status = Some("That run's workspace no longer exists.".into());
+            }
+            cx.notify();
+            return;
+        };
+
+        self.history_page = None;
+        self.switch_space(space_id, window, cx);
+        let db = run.database_name.filter(|d| !d.trim().is_empty());
+        self.new_tab_with_content(db, run.statement, window, cx);
     }
 
     pub(crate) fn open_history_run(
@@ -5092,6 +5278,75 @@ impl StudioView {
         }
     }
 
+    fn start_result_grid_autoscroll(
+        &mut self,
+        result_id: String,
+        table: Entity<ResultGridState>,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid_context_menu = None;
+        self.rail_context_menu = None;
+        self.grid_autoscroll = start_grid_autoscroll(
+            result_id,
+            table,
+            anchor,
+            window,
+            cx,
+            |this, cx| this.step_result_grid_autoscroll(cx),
+            |this, cx| this.cancel_result_grid_autoscroll(cx),
+        );
+        if self.grid_autoscroll.is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn cancel_result_grid_autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.grid_autoscroll.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn handle_result_grid_autoscroll_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = match self.grid_autoscroll.as_mut() {
+            Some(state) => state.on_mouse_move(event.position, event.pressed_button),
+            None => return,
+        };
+        match outcome {
+            AutoscrollMoveOutcome::Cancel => {
+                self.grid_autoscroll = None;
+                cx.notify();
+            }
+            AutoscrollMoveOutcome::VisualChanged => {
+                cx.notify();
+            }
+            AutoscrollMoveOutcome::Unchanged => {}
+        }
+    }
+
+    fn handle_result_grid_autoscroll_middle_up(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .grid_autoscroll
+            .as_mut()
+            .is_some_and(GridAutoscrollState::on_middle_mouse_up);
+        if !keep && self.grid_autoscroll.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn step_result_grid_autoscroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.grid_autoscroll.as_mut() else {
+            return false;
+        };
+        let _ = tick_grid_autoscroll(state, cx);
+        true
+    }
+
     fn close_result_tab(&mut self, result_id: String, cx: &mut Context<Self>) {
         if self
             .renaming_result
@@ -5133,6 +5388,7 @@ impl StudioView {
         append_result: bool,
         cx: &mut Context<Self>,
     ) {
+        self.flush_active_editor_content(cx);
         let Some(space) = self.state.active_space().cloned() else {
             return;
         };
@@ -5366,26 +5622,6 @@ impl StudioView {
             rt.results_dismissed = true;
             cx.notify();
         }
-    }
-
-    fn editor_line_col(&self, cx: &App) -> (usize, usize) {
-        let ed = self.editor_state.read(cx);
-        let text = ed.value();
-        let mut offset = ed.cursor().min(text.len());
-        while offset > 0 && !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        let prefix = &text[..offset];
-        let mut line = 1usize;
-        let mut last_nl = 0usize;
-        for (idx, b) in prefix.bytes().enumerate() {
-            if b == b'\n' {
-                line += 1;
-                last_nl = idx + 1;
-            }
-        }
-        let col = prefix[last_nl..].chars().count() + 1;
-        (line, col)
     }
 
     fn can_peek_rail(&self) -> bool {
@@ -5819,7 +6055,7 @@ impl Focusable for StudioView {
 
 impl Render for StudioView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let active_grid_table: Option<(String, Entity<TableState<ResultTableDelegate>>)> = {
+        let active_grid_table: Option<(String, Entity<ResultGridState>)> = {
             let active_grid = self.active_tab_id().and_then(|tab_id| {
                 let rt = self.tab_runtime.get(&tab_id)?;
                 if rt.results_dismissed || rt.show_messages {
@@ -5838,6 +6074,17 @@ impl Render for StudioView {
         };
 
         let palette = StudioPalette::for_window(self.state.theme, window);
+        if let Some(auto) = self.grid_autoscroll.as_ref() {
+            let still_active = !self.managing_workspaces
+                && !self.managing_settings
+                && self.history_page.is_none()
+                && active_grid_table
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &auto.result_id);
+            if !still_active {
+                self.grid_autoscroll = None;
+            }
+        }
         if self.preview_pane.is_some() {
             if let Some((result_id, table_state)) = active_grid_table.as_ref() {
                 self.sync_preview_value_cache(result_id, table_state, palette, cx);
@@ -5928,6 +6175,7 @@ impl Render for StudioView {
             || self.reference_editor.is_some()
             || self.note_popover.is_some()
             || self.grid_context_menu.is_some()
+            || self.grid_autoscroll.is_some()
             || self.cell_editor.is_some()
             || self.db_palette_open
             || self.renaming_tab_id.is_some()
@@ -5955,6 +6203,15 @@ impl Render for StudioView {
             .id("larik-studio-root")
             .track_focus(&self.focus_handle)
             .key_context(key_ctx)
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    if this.grid_autoscroll.is_some() {
+                        cx.stop_propagation();
+                        this.handle_result_grid_autoscroll_middle_up(cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &DbPaletteUp, window, cx| {
                 if this.db_palette_open {
                     this.move_command_palette_selection(-1, window, cx);
@@ -6139,7 +6396,9 @@ impl Render for StudioView {
                 this.handle_grid_escape(window, cx);
             }))
             .on_action(cx.listener(|this, _: &DismissModal, window, cx| {
-                if this.active_mcp_approval.is_some() {
+                if this.grid_autoscroll.is_some() {
+                    this.cancel_result_grid_autoscroll(cx);
+                } else if this.active_mcp_approval.is_some() {
                     this.resolve_active_mcp_approval(false, cx);
                 } else if this.modal.is_some() {
                     this.modal = None;
@@ -6508,6 +6767,17 @@ impl Render for StudioView {
             })
             .when(self.update.banner_visible(), |el| {
                 el.child(render_update_banner(&self.update, palette, cx))
+            })
+            .when_some(self.grid_autoscroll.as_ref(), |el, auto| {
+                el.child(render_grid_autoscroll_overlay(
+                    auto,
+                    arc.space_accent,
+                    palette,
+                    cx,
+                    |this, event, cx| this.handle_result_grid_autoscroll_move(event, cx),
+                    |this, _, cx| this.handle_result_grid_autoscroll_middle_up(cx),
+                    |this, cx| this.cancel_result_grid_autoscroll(cx),
+                ))
             })
     }
 }
@@ -7776,6 +8046,22 @@ impl StudioView {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.workspace_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.workspace_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
+                    cx.notify();
+                }),
+            )
             .child(animate_positioned_card_enter(
                 v_flex()
                     .id("workspace-flyout-card")
@@ -7791,6 +8077,12 @@ impl StudioView {
                     .shadow_2xl()
                     .gap(px(4.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .child(
@@ -8102,6 +8394,22 @@ impl StudioView {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.db_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.db_dropdown_open = false;
+                    this.schedule_rail_peek_close_if_outside(cx);
+                    cx.notify();
+                }),
+            )
             .child(animate_positioned_card_enter(
                 v_flex()
                     .id("db-flyout-card")
@@ -8119,6 +8427,12 @@ impl StudioView {
                     .shadow_2xl()
                     .gap(px(2.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .children(space_rt.databases.iter().map(|db| {
@@ -8573,6 +8887,12 @@ impl StudioView {
                     this.close_rail_context_menu(cx);
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.close_rail_context_menu(cx);
+                }),
+            )
             .child(
                 v_flex()
                     .id("rail-ctx-card")
@@ -8593,6 +8913,9 @@ impl StudioView {
                         cx.stop_propagation();
                     })
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .children(items),
@@ -9432,13 +9755,16 @@ impl StudioView {
                     this.open_tab_context_menu(tab_id_ctx.clone(), event.position, cx);
                 }),
             )
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.archive_tab(tab_id_mid.clone(), window, cx);
-                }),
-            )
+            .when(!is_renaming, |el| {
+                el.on_aux_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            this.archive_tab(tab_id_mid.clone(), window, cx);
+                        }
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
                     this.start_rename_tab(tab_id_click.clone(), window, cx);
@@ -9639,7 +9965,7 @@ impl StudioView {
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
         tab_rt: &TabRuntime,
-        active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
+        active_table_state: Option<&Entity<ResultGridState>>,
         arc: ArcSpaceTheme,
         palette: StudioPalette,
         window: &mut Window,
@@ -10136,18 +10462,23 @@ impl StudioView {
             .and_then(|t| self.notes_by_tab.get(&t.id))
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let tab_content = active_tab.map(|t| t.content.as_str()).unwrap_or("");
-        let markers = compute_editor_markers(tab_notes, tab_content);
-        let active_line_range = self.note_popover.as_ref().and_then(|popup| {
-            if active_tab.is_some_and(|t| t.id == popup.tab_id) {
-                tab_notes
-                    .iter()
-                    .find(|n| n.record.id == popup.note_id)
-                    .and_then(|entry| anchor_line_range(entry, tab_content))
-            } else {
-                None
-            }
-        });
+        let (markers, active_line_range) = if tab_notes.is_empty() {
+            (Vec::new(), None)
+        } else {
+            let tab_content = active_tab.map(|t| t.content.as_str()).unwrap_or("");
+            let markers = compute_editor_markers(tab_notes, tab_content);
+            let active_line_range = self.note_popover.as_ref().and_then(|popup| {
+                if active_tab.is_some_and(|t| t.id == popup.tab_id) {
+                    tab_notes
+                        .iter()
+                        .find(|n| n.record.id == popup.note_id)
+                        .and_then(|entry| anchor_line_range(entry, tab_content))
+                } else {
+                    None
+                }
+            });
+            (markers, active_line_range)
+        };
 
         div()
             .relative()
@@ -10189,7 +10520,7 @@ impl StudioView {
         &self,
         tab_id: Option<&str>,
         tab_rt: &TabRuntime,
-        active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
+        active_table_state: Option<&Entity<ResultGridState>>,
         space_color: gpui_kit::Hsla,
         arc: ArcSpaceTheme,
         palette: StudioPalette,
@@ -10319,13 +10650,19 @@ impl StudioView {
                                             },
                                         ))
                                     })
-                                    .on_mouse_down(
-                                        MouseButton::Middle,
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.close_result_tab(item_id_mid.clone(), cx);
-                                        }),
-                                    )
+                                    .when(!is_renaming, |el| {
+                                        el.on_aux_click(cx.listener(
+                                            move |this, event: &ClickEvent, _, cx| {
+                                                if event.is_middle_click() {
+                                                    cx.stop_propagation();
+                                                    this.close_result_tab(
+                                                        item_id_mid.clone(),
+                                                        cx,
+                                                    );
+                                                }
+                                            },
+                                        ))
+                                    })
                                     .on_click(cx.listener(
                                         move |this, event: &ClickEvent, window, cx| {
                                             if event.click_count() >= 2 {
@@ -10712,17 +11049,28 @@ impl StudioView {
                                     .w_full()
                                     .overflow_hidden()
                                     .child({
+                                        let result_id_autoscroll = item.id.clone();
+                                        let table_for_autoscroll = table_state.clone();
                                         let table_el = div()
                                             .id(SharedString::from(format!("res-grid-{}", item.id)))
                                             .size_full()
                                             .overflow_hidden()
-                                            .child(
-                                                DataTable::new(table_state)
-                                                    .small()
-                                                    .stripe(true)
-                                                    .bordered(false)
-                                                    .scroll_bounce(false),
-                                            );
+                                            .on_mouse_down(
+                                                MouseButton::Middle,
+                                                cx.listener(
+                                                    move |this, event: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        this.start_result_grid_autoscroll(
+                                                            result_id_autoscroll.clone(),
+                                                            table_for_autoscroll.clone(),
+                                                            event.position,
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    },
+                                                ),
+                                            )
+                                            .child(table_state.clone());
                                         if let Some(pane) = self.preview_pane.as_ref() {
                                             let preview_width =
                                                 self.preview_pane_width.clamp(240.0, 760.0);
@@ -10899,7 +11247,6 @@ impl StudioView {
             ConnectionState::Disconnected => "Disconnected".to_string(),
         };
 
-        let (line, col) = self.editor_line_col(cx);
         let notice = self.status_notice.clone();
         let can_undo_delete = self.deleted_note_undo.is_some();
         let has_dismissed_results = !tab_rt.results.is_empty() && tab_rt.results_dismissed;
@@ -11009,7 +11356,7 @@ impl StudioView {
                         div()
                             .flex_shrink_0()
                             .text_color(palette.text_muted)
-                            .child(format!("Ln {line}, Col {col}")),
+                            .child(self.editor_cursor_view.clone()),
                     ),
             )
     }

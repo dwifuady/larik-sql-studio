@@ -315,15 +315,83 @@ impl ResultTableDelegate {
         self.source = Some(res);
     }
 
+    pub fn gutter_width(&self) -> f32 {
+        self.columns
+            .first()
+            .map(|c| f32::from(c.width))
+            .unwrap_or(52.0)
+    }
+
+    pub fn data_column_widths(&self) -> Vec<f32> {
+        self.columns
+            .iter()
+            .skip(1)
+            .map(|c| f32::from(c.width))
+            .collect()
+    }
+
+    pub fn set_data_column_width(&mut self, vis_col: usize, width: f32) {
+        if let Some(col) = self.columns.get_mut(vis_col + 1) {
+            col.width = px(width.clamp(72.0, 640.0));
+        }
+    }
+
+    pub fn column_name_for_vis(&self, vis_col: usize) -> Option<SharedString> {
+        self.columns.get(vis_col + 1).map(|c| c.name.clone())
+    }
+
+    pub fn column_type_for_vis(&self, vis_col: usize) -> Option<SharedString> {
+        self.column_types.get(vis_col + 1).and_then(Clone::clone)
+    }
+
+    pub fn column_has_fk_for_vis(&self, vis_col: usize) -> bool {
+        self.col_order
+            .get(vis_col)
+            .is_some_and(|src_col| self.col_references.contains_key(src_col))
+    }
+
+    pub fn move_data_column(&mut self, from_vis: usize, to_vis: usize) -> bool {
+        let count = self.col_order.len();
+        if from_vis >= count || to_vis >= count || from_vis == to_vis {
+            return false;
+        }
+        let col = self.columns.remove(from_vis + 1);
+        self.columns.insert(to_vis + 1, col);
+        let ty = self.column_types.remove(from_vis + 1);
+        self.column_types.insert(to_vis + 1, ty);
+        let mapped = self.col_order.remove(from_vis);
+        self.col_order.insert(to_vis, mapped);
+        true
+    }
+
+    pub fn needs_schema_metadata(
+        &self,
+        tables: &Arc<Vec<TableSchema>>,
+        virtual_references: &[VirtualReference],
+        virtual_reference_generation: u64,
+    ) -> bool {
+        if tables.is_empty() || self.source.is_none() {
+            return false;
+        }
+        let key = (
+            Arc::as_ptr(tables) as usize,
+            tables.len(),
+            virtual_references.as_ptr() as usize,
+            virtual_references.len(),
+            virtual_reference_generation,
+        );
+        self.metadata_schema_key != Some(key)
+    }
+
     pub fn ensure_schema_metadata(
         &mut self,
         fallback_statement: Option<&str>,
         tables: &Arc<Vec<TableSchema>>,
         virtual_references: &[VirtualReference],
         virtual_reference_generation: u64,
-    ) {
+    ) -> bool {
         if tables.is_empty() {
-            return;
+            return false;
         }
         let key = (
             Arc::as_ptr(tables) as usize,
@@ -333,10 +401,10 @@ impl ResultTableDelegate {
             virtual_reference_generation,
         );
         if self.metadata_schema_key == Some(key) {
-            return;
+            return false;
         }
         let Some(res) = self.source.as_ref() else {
-            return;
+            return false;
         };
         let stmt = res
             .statement
@@ -348,6 +416,7 @@ impl ResultTableDelegate {
         self.col_references = resolve_column_references(&origins, tables, virtual_references);
         self.col_origins = origins;
         self.metadata_schema_key = Some(key);
+        true
     }
 
     pub fn edit_resolution(&self) -> &RowEditResolution {
@@ -854,7 +923,7 @@ impl ResultTableDelegate {
         Some(formatted)
     }
 
-    fn row_number_label(&mut self, row_ix: usize) -> SharedString {
+    pub fn row_number_label(&mut self, row_ix: usize) -> SharedString {
         if let Some(cached) = self.row_number_cache.get(&row_ix) {
             return cached.clone();
         }

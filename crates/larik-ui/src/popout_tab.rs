@@ -10,15 +10,15 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Enter, IndentInline, InputEvent};
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::table::{DataTable, TableState};
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, Image,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
-    WindowControlArea, div, img, px, rgb, transparent_black,
+    App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    Image, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, WeakEntity, Window, WindowControlArea, div, img, px, rgb,
+    transparent_black,
 };
 use larik_core::run_log::{RunLogRecord, run_status};
 use larik_core::session::SessionManager;
@@ -32,12 +32,18 @@ use larik_data::{
 };
 
 use crate::completion::{CompletionSnapshot, PostInsertAction, SqlCompletionProvider};
+use crate::grid_autoscroll::{
+    AutoscrollMoveOutcome, GridAutoscrollState, render_grid_autoscroll_overlay,
+    start_grid_autoscroll, tick_grid_autoscroll,
+};
 use crate::motion::animate_positioned_card_enter;
+use crate::result_grid::ResultGridState;
 use crate::results_table::ResultTableDelegate;
 use crate::studio::{
-    AcceptCompletionOrIndent, CloseTab, DismissModal, GridCopy, GridCopyWithHeaders,
-    GridExtendDown, GridExtendLeft, GridExtendRight, GridExtendUp, GridSelectAll, RunAll,
-    RunStatement, RunStatementNewResult, StudioView, TabRuntime, ToggleResults,
+    AcceptCompletionOrIndent, CloseTab, DismissModal, EditorCursorPositionView, GridCopy,
+    GridCopyWithHeaders, GridEscape, GridExtendDown, GridExtendLeft, GridExtendRight, GridExtendUp,
+    GridSelectAll, RunAll, RunStatement, RunStatementNewResult, StudioView, TabRuntime,
+    ToggleResults,
 };
 use crate::theme::{ArcSpaceTheme, StudioPalette, parse_hex_color};
 use crate::window_title_bar::render_window_controls;
@@ -81,10 +87,14 @@ pub struct PopoutTabView {
     sessions: Arc<SessionManager>,
     app_icon: Arc<Image>,
     editor_state: Entity<EditorState>,
+    editor_cursor_view: Entity<EditorCursorPositionView>,
+    editor_sync_gen: u64,
+    editor_sync_dirty: bool,
     completion_snapshot: Arc<RwLock<CompletionSnapshot>>,
     _editor_sub: Subscription,
     tab_runtime: TabRuntime,
-    result_tables: HashMap<String, Entity<TableState<ResultTableDelegate>>>,
+    result_tables: HashMap<String, Entity<ResultGridState>>,
+    grid_autoscroll: Option<GridAutoscrollState>,
     db_dropdown_open: bool,
     copied_toast: bool,
     docked_back: bool,
@@ -123,15 +133,12 @@ impl PopoutTabView {
         });
         editor_state.update(cx, |ed, cx| ed.focus(window, cx));
 
-        let _editor_sub = cx.subscribe(&editor_state, |this, entity, event: &InputEvent, cx| {
+        let editor_cursor_view = cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
+
+        let _editor_sub = cx.subscribe(&editor_state, |this, _entity, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                let text = entity.read(cx).value().to_string();
-                let space_id = this.space_id.clone();
-                let tab_id = this.tab_id.clone();
-                let _ = this.parent.update(cx, |studio, cx| {
-                    studio.sync_popout_tab_content(&space_id, &tab_id, text, cx);
-                });
-                cx.notify();
+                this.editor_sync_dirty = true;
+                this.schedule_editor_sync(cx);
             }
         });
 
@@ -154,10 +161,14 @@ impl PopoutTabView {
             sessions: init.sessions,
             app_icon: init.app_icon,
             editor_state,
+            editor_cursor_view,
+            editor_sync_gen: 0,
+            editor_sync_dirty: false,
             completion_snapshot,
             _editor_sub,
             tab_runtime: init.initial_runtime,
             result_tables: HashMap::new(),
+            grid_autoscroll: None,
             db_dropdown_open: false,
             copied_toast: false,
             docked_back: false,
@@ -171,12 +182,43 @@ impl PopoutTabView {
             .unwrap_or_else(|| self.fallback_context.clone())
     }
 
+    fn flush_editor_sync(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_sync_dirty {
+            return;
+        }
+        self.editor_sync_dirty = false;
+        let text = self.editor_state.read(cx).text().to_string();
+        let space_id = self.space_id.clone();
+        let tab_id = self.tab_id.clone();
+        let _ = self.parent.update(cx, |studio, cx| {
+            studio.sync_popout_tab_content(&space_id, &tab_id, text, cx);
+        });
+    }
+
+    fn schedule_editor_sync(&mut self, cx: &mut Context<Self>) {
+        self.editor_sync_gen = self.editor_sync_gen.wrapping_add(1);
+        let sync_gen = self.editor_sync_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(450))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.editor_sync_gen == sync_gen {
+                    this.flush_editor_sync(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     fn finish_close(&mut self, activate_main: bool, cx: &mut Context<Self>) {
         if self.docked_back {
             return;
         }
         self.docked_back = true;
-        let latest_sql = self.editor_state.read(cx).value().to_string();
+        self.editor_sync_dirty = false;
+        self.grid_autoscroll = None;
+        let latest_sql = self.editor_state.read(cx).text().to_string();
         let runtime = std::mem::take(&mut self.tab_runtime);
         let space_id = self.space_id.clone();
         let tab_id = self.tab_id.clone();
@@ -206,6 +248,7 @@ impl PopoutTabView {
         self.db_dropdown_open = false;
         self.fallback_context.database = Some(db_name.clone());
         let space_id = self.space_id.clone();
+        self.flush_editor_sync(cx);
         let tab_id = self.tab_id.clone();
         let _ = self.parent.update(cx, |studio, cx| {
             studio.set_popout_tab_database(&space_id, &tab_id, db_name, cx);
@@ -230,7 +273,7 @@ impl PopoutTabView {
         result: &Arc<QueryResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<TableState<ResultTableDelegate>> {
+    ) -> Entity<ResultGridState> {
         if let Some(existing) = self.result_tables.get(result_id)
             && existing.read(cx).delegate().is_same_result(result)
         {
@@ -238,14 +281,7 @@ impl PopoutTabView {
         }
 
         let delegate = ResultTableDelegate::from_result(Arc::clone(result));
-        let table = cx.new(|cx| {
-            TableState::new(delegate, window, cx)
-                .col_resizable(true)
-                .col_movable(true)
-                .sortable(true)
-                .row_selectable(false)
-                .cell_selectable(false)
-        });
+        let table = cx.new(|cx| ResultGridState::new(delegate, window, cx));
         self.result_tables.insert(result_id.to_string(), table.clone());
         table
     }
@@ -321,6 +357,7 @@ impl PopoutTabView {
             full_sql
         };
 
+        self.flush_editor_sync(cx);
         let tab_id = self.tab_id.clone();
         let space_id = self.space_id.clone();
         let space_name = ctx.space_name.clone();
@@ -467,7 +504,7 @@ impl PopoutTabView {
         .detach();
     }
 
-    fn active_table(&self) -> Option<Entity<TableState<ResultTableDelegate>>> {
+    fn active_table(&self) -> Option<Entity<ResultGridState>> {
         if self.tab_runtime.results_dismissed || self.tab_runtime.show_messages {
             return None;
         }
@@ -509,29 +546,91 @@ impl PopoutTabView {
         }
     }
 
-    fn editor_line_col(&self, cx: &App) -> (usize, usize) {
-        let ed = self.editor_state.read(cx);
-        let text = ed.value();
-        let mut offset = ed.cursor().min(text.len());
-        while offset > 0 && !text.is_char_boundary(offset) {
-            offset -= 1;
+    fn start_result_grid_autoscroll(
+        &mut self,
+        result_id: String,
+        table: Entity<ResultGridState>,
+        anchor: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.db_dropdown_open = false;
+        self.grid_autoscroll = start_grid_autoscroll(
+            result_id,
+            table,
+            anchor,
+            window,
+            cx,
+            |this, cx| this.step_result_grid_autoscroll(cx),
+            |this, cx| this.cancel_result_grid_autoscroll(cx),
+        );
+        if self.grid_autoscroll.is_some() {
+            cx.notify();
         }
-        let prefix = &text[..offset];
-        let mut line = 1usize;
-        let mut last_nl = 0usize;
-        for (idx, b) in prefix.bytes().enumerate() {
-            if b == b'\n' {
-                line += 1;
-                last_nl = idx + 1;
+    }
+
+    fn cancel_result_grid_autoscroll(&mut self, cx: &mut Context<Self>) {
+        if self.grid_autoscroll.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn handle_result_grid_autoscroll_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = match self.grid_autoscroll.as_mut() {
+            Some(state) => state.on_mouse_move(event.position, event.pressed_button),
+            None => return,
+        };
+        match outcome {
+            AutoscrollMoveOutcome::Cancel => {
+                self.grid_autoscroll = None;
+                cx.notify();
             }
+            AutoscrollMoveOutcome::VisualChanged => {
+                cx.notify();
+            }
+            AutoscrollMoveOutcome::Unchanged => {}
         }
-        let col = prefix[last_nl..].chars().count() + 1;
-        (line, col)
+    }
+
+    fn handle_result_grid_autoscroll_middle_up(&mut self, cx: &mut Context<Self>) {
+        let keep = self
+            .grid_autoscroll
+            .as_mut()
+            .is_some_and(GridAutoscrollState::on_middle_mouse_up);
+        if !keep && self.grid_autoscroll.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn step_result_grid_autoscroll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.grid_autoscroll.as_mut() else {
+            return false;
+        };
+        let _ = tick_grid_autoscroll(state, cx);
+        true
+    }
+
+    fn close_result_tab(&mut self, result_id: &str, cx: &mut Context<Self>) {
+        if self
+            .grid_autoscroll
+            .as_ref()
+            .is_some_and(|auto| auto.result_id == result_id)
+        {
+            self.grid_autoscroll = None;
+        }
+        if let Some(old) = self.tab_runtime.close_result(result_id) {
+            self.evict_result_table(&old.id, cx);
+        }
+        cx.notify();
     }
 
     fn render_results_pane(
         &self,
-        active_table_state: Option<&Entity<TableState<ResultTableDelegate>>>,
+        active_table_state: Option<&Entity<ResultGridState>>,
         arc: ArcSpaceTheme,
         palette: StudioPalette,
         cx: &mut Context<Self>,
@@ -582,6 +681,7 @@ impl PopoutTabView {
                                 let show_detail = !detail.is_empty()
                                     && !detail.eq_ignore_ascii_case(&item.title);
                                 let item_id_click = item.id.clone();
+                                let item_id_mid = item.id.clone();
                                 let item_id_close = item.id.clone();
 
                                 h_flex()
@@ -596,6 +696,14 @@ impl PopoutTabView {
                                     .gap_1p5()
                                     .cursor_pointer()
                                     .when(!selected, |d| d.hover(|s| s.bg(palette.subtle_hover)))
+                                    .on_aux_click(cx.listener(
+                                        move |this, event: &ClickEvent, _, cx| {
+                                            if event.is_middle_click() {
+                                                cx.stop_propagation();
+                                                this.close_result_tab(&item_id_mid, cx);
+                                            }
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.tab_runtime.active_result_id =
                                             Some(item_id_click.clone());
@@ -658,12 +766,7 @@ impl PopoutTabView {
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                if let Some(old) =
-                                                    this.tab_runtime.close_result(&item_id_close)
-                                                {
-                                                    this.evict_result_table(&old.id, cx);
-                                                }
-                                                cx.notify();
+                                                this.close_result_tab(&item_id_close, cx);
                                             }))
                                             .child(
                                                 Icon::new(IconName::X)
@@ -843,9 +946,32 @@ impl PopoutTabView {
                             )
                             .into_any_element()
                     } else if let Some(table_state) = active_table_state {
-                        DataTable::new(table_state)
-                            .stripe(true)
-                            .bordered(false)
+                        let result_id_autoscroll = active_item
+                            .map(|item| item.id.clone())
+                            .unwrap_or_default();
+                        let table_for_autoscroll = table_state.clone();
+                        div()
+                            .id(SharedString::from(format!(
+                                "popout-res-grid-{result_id_autoscroll}"
+                            )))
+                            .size_full()
+                            .overflow_hidden()
+                            .on_mouse_down(
+                                MouseButton::Middle,
+                                cx.listener(
+                                    move |this, event: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.start_result_grid_autoscroll(
+                                            result_id_autoscroll.clone(),
+                                            table_for_autoscroll.clone(),
+                                            event.position,
+                                            window,
+                                            cx,
+                                        );
+                                    },
+                                ),
+                            )
+                            .child(table_state.clone())
                             .into_any_element()
                     } else {
                         let mono = cx.theme().mono_font_family.clone();
@@ -890,17 +1016,27 @@ impl Render for PopoutTabView {
         let is_macos = cfg!(target_os = "macos");
         let is_linux = cfg!(target_os = "linux");
 
-        let active_table_state = if !self.tab_runtime.results_dismissed
-            && !self.tab_runtime.show_messages
+        let active_grid = if !self.tab_runtime.results_dismissed && !self.tab_runtime.show_messages
         {
             self.tab_runtime
                 .active_result()
                 .filter(|item| !item.result.is_error && !item.result.columns.is_empty())
                 .map(|item| (item.id.clone(), Arc::clone(&item.result)))
-                .map(|(id, result)| self.ensure_result_table(&id, &result, window, cx))
+                .map(|(id, result)| {
+                    let table = self.ensure_result_table(&id, &result, window, cx);
+                    (id, table)
+                })
         } else {
             None
         };
+        if let Some(auto) = self.grid_autoscroll.as_ref()
+            && !active_grid
+                .as_ref()
+                .is_some_and(|(id, _)| id == &auto.result_id)
+        {
+            self.grid_autoscroll = None;
+        }
+        let active_table_state = active_grid.map(|(_, table)| table);
 
         let is_running = self.tab_runtime.running;
         let has_results = !self.tab_runtime.results.is_empty();
@@ -908,7 +1044,6 @@ impl Render for PopoutTabView {
         let has_dismissed_results = has_results && self.tab_runtime.results_dismissed;
         let can_pick_db =
             ctx.connection_state == ConnectionState::Connected && !ctx.databases.is_empty();
-        let (line, col) = self.editor_line_col(cx);
 
         let left_status = match ctx.connection_state {
             ConnectionState::Connected => {
@@ -929,7 +1064,7 @@ impl Render for PopoutTabView {
             ConnectionState::Disconnected => "Disconnected".to_string(),
         };
 
-        let key_ctx = if self.db_dropdown_open {
+        let key_ctx = if self.db_dropdown_open || self.grid_autoscroll.is_some() {
             "Studio StudioModal"
         } else {
             "Studio"
@@ -939,6 +1074,15 @@ impl Render for PopoutTabView {
             .id("popout-tab-root")
             .track_focus(&self.focus_handle)
             .key_context(key_ctx)
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    if this.grid_autoscroll.is_some() {
+                        cx.stop_propagation();
+                        this.handle_result_grid_autoscroll_middle_up(cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &RunStatement, _, cx| {
                 this.run_query(true, false, cx);
             }))
@@ -968,9 +1112,21 @@ impl Render for PopoutTabView {
                 }
             }))
             .on_action(cx.listener(|this, _: &DismissModal, _, cx| {
-                if this.db_dropdown_open {
+                if this.grid_autoscroll.is_some() {
+                    this.cancel_result_grid_autoscroll(cx);
+                } else if this.db_dropdown_open {
                     this.db_dropdown_open = false;
                     cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GridEscape, _, cx| {
+                if this.grid_autoscroll.is_some() {
+                    this.cancel_result_grid_autoscroll(cx);
+                } else if let Some(table) = this.active_table() {
+                    table.update(cx, |t, cx| {
+                        t.clear_selection(cx);
+                        cx.notify();
+                    });
                 }
             }))
             .on_action(cx.listener(|this, _: &GridCopy, _, cx| {
@@ -1407,7 +1563,7 @@ impl Render for PopoutTabView {
                                         div()
                                             .flex_shrink_0()
                                             .text_color(palette.text_muted)
-                                            .child(format!("Ln {line}, Col {col}")),
+                                            .child(self.editor_cursor_view.clone()),
                                     ),
                             ),
                     ),
@@ -1421,6 +1577,20 @@ impl Render for PopoutTabView {
                         .inset_0()
                         .on_mouse_down(
                             MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.db_dropdown_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.db_dropdown_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Middle,
                             cx.listener(|this, _, _, cx| {
                                 this.db_dropdown_open = false;
                                 cx.notify();
@@ -1443,6 +1613,12 @@ impl Render for PopoutTabView {
                                 .shadow_2xl()
                                 .gap(px(2.0))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
                                 .children(ctx.databases.iter().map(|db| {
@@ -1491,6 +1667,17 @@ impl Render for PopoutTabView {
                             -6.0,
                         )),
                 )
+            })
+            .when_some(self.grid_autoscroll.as_ref(), |el, auto| {
+                el.child(render_grid_autoscroll_overlay(
+                    auto,
+                    arc.space_accent,
+                    palette,
+                    cx,
+                    |this, event, cx| this.handle_result_grid_autoscroll_move(event, cx),
+                    |this, _, cx| this.handle_result_grid_autoscroll_middle_up(cx),
+                    |this, cx| this.cancel_result_grid_autoscroll(cx),
+                ))
             })
     }
 }
