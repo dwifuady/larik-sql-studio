@@ -9,7 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::table::{TableEvent, TableState};
+use gpui_kit::component::table::TableEvent;
 use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,7 +28,7 @@ use larik_data::grid_actions::{
 };
 use uuid::Uuid;
 
-use crate::results_table::ResultTableDelegate;
+use crate::result_grid::ResultGridState;
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
 
@@ -211,7 +211,7 @@ impl StudioView {
 
     pub(crate) fn active_result_table(
         &self,
-    ) -> Option<(String, Entity<TableState<ResultTableDelegate>>)> {
+    ) -> Option<(String, Entity<ResultGridState>)> {
         let tab_id = self.active_tab_id()?;
         let rt = self.tab_runtime.get(&tab_id)?;
         if rt.results_dismissed || rt.show_messages {
@@ -263,7 +263,7 @@ impl StudioView {
 
     pub(crate) fn ensure_table_schema_metadata(
         &mut self,
-        table: &Entity<TableState<ResultTableDelegate>>,
+        table: &Entity<ResultGridState>,
         cx: &mut gpui_kit::App,
     ) {
         let Some(space_id) = self.active_space_id() else {
@@ -275,29 +275,37 @@ impl StudioView {
         if space_rt.schema.is_empty() {
             return;
         }
+        let schema = Arc::clone(&space_rt.schema);
+        let virtual_references = self.active_virtual_references();
+        let generation = self.virtual_reference_generation();
+        if !table.read(cx).delegate().needs_schema_metadata(
+            &schema,
+            virtual_references.as_slice(),
+            generation,
+        ) {
+            return;
+        }
         let fallback_stmt = self
             .state
             .active_space()
             .and_then(|s| s.active_tab())
             .map(|t| t.content.clone());
-        let schema = Arc::clone(&space_rt.schema);
-        let virtual_references = self.active_virtual_references();
-        let generation = self.virtual_reference_generation();
         table.update(cx, |t, cx| {
-            t.delegate_mut().ensure_schema_metadata(
+            if t.delegate_mut().ensure_schema_metadata(
                 fallback_stmt.as_deref(),
                 &schema,
                 virtual_references.as_slice(),
                 generation,
-            );
-            t.refresh(cx);
+            ) {
+                t.refresh(cx);
+            }
         });
     }
 
     pub(crate) fn handle_result_table_event(
         &mut self,
         result_id: &str,
-        table: Entity<TableState<ResultTableDelegate>>,
+        table: Entity<ResultGridState>,
         event: &TableEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -410,7 +418,9 @@ impl StudioView {
     }
 
     pub(crate) fn handle_grid_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.save_review_modal.is_some() {
+        if self.grid_autoscroll.is_some() {
+            self.cancel_result_grid_autoscroll(cx);
+        } else if self.save_review_modal.is_some() {
             if !self.save_review_modal.as_ref().is_some_and(|m| m.saving) {
                 self.save_review_modal = None;
                 cx.notify();
@@ -1351,7 +1361,7 @@ impl StudioView {
     pub(crate) fn sync_preview_value_cache(
         &mut self,
         result_id: &str,
-        table_state: &Entity<TableState<ResultTableDelegate>>,
+        table_state: &Entity<ResultGridState>,
         palette: StudioPalette,
         cx: &gpui_kit::App,
     ) {
@@ -3200,6 +3210,13 @@ impl StudioView {
                     cx.notify();
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, _, cx| {
+                    this.grid_context_menu = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 v_flex()
                     .id("grid-ctx-card")
@@ -3220,6 +3237,9 @@ impl StudioView {
                         cx.stop_propagation();
                     })
                     .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| {
                         cx.stop_propagation();
                     })
                     .children(items),

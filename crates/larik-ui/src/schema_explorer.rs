@@ -10,9 +10,9 @@ use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, Entity, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
 };
 use larik_data::{
     ConnectionState, ForeignKeySchema, RoutineKind, RoutineSchema, SchemaObjectKind, TableKind,
@@ -803,6 +803,8 @@ impl SchemaExplorerView {
                 indented,
             } => {
                 let key_toggle = key.clone();
+                let schema_mid = schema.clone();
+                let table_mid = table_name.clone();
                 let schema_prefix = schema_prefix.clone();
                 let table_label = table_name.clone();
                 let col_count_label = col_count.clone();
@@ -825,6 +827,20 @@ impl SchemaExplorerView {
                     .when(is_hovered, |s| s.bg(palette.subtle_hover))
                     .on_hover(cx.listener(move |this, &hovered, _, cx| {
                         this.set_hovered_row(idx, hovered, cx);
+                    }))
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            let schema_opt = (!schema_mid.is_empty()).then_some(schema_mid.as_ref());
+                            let _ = this.studio.update(cx, |studio, cx| {
+                                studio.open_table_preview_in_new_tab(
+                                    schema_opt,
+                                    table_mid.as_ref(),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.studio.update(cx, |studio, cx| {
@@ -1141,6 +1157,8 @@ impl SchemaExplorerView {
                 indented,
             } => {
                 let key_toggle = key.clone();
+                let schema_mid = schema.clone();
+                let name_mid = name.clone();
                 let schema_prefix = schema_prefix.clone();
                 let routine_label = name.clone();
                 let param_count_label = param_count.clone();
@@ -1176,6 +1194,21 @@ impl SchemaExplorerView {
                     .when(is_hovered, |s| s.bg(palette.subtle_hover))
                     .on_hover(cx.listener(move |this, &hovered, _, cx| {
                         this.set_hovered_row(idx, hovered, cx);
+                    }))
+                    .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            let schema_opt = (!schema_mid.is_empty()).then(|| schema_mid.to_string());
+                            let _ = this.studio.update(cx, |studio, cx| {
+                                studio.open_object_definition(
+                                    schema_opt,
+                                    name_mid.to_string(),
+                                    obj_kind,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let _ = this.studio.update(cx, |studio, cx| {

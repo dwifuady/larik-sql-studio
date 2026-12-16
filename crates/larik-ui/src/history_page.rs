@@ -6,9 +6,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, px, rgb,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px, rgb,
 };
 use larik_core::run_log::{
     RUN_LOG_RETENTION_CHOICES, RunLogRecord, format_day_label, format_duration_ms,
@@ -739,6 +739,7 @@ fn render_run_row(
         "Open in new tab"
     };
     let run_clone = run.clone();
+    let run_mid = run.clone();
     let run_id = run.id;
 
     h_flex()
@@ -751,6 +752,12 @@ fn render_run_row(
         .border_color(palette.card_border)
         .items_center()
         .gap_2p5()
+        .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+            if event.is_middle_click() {
+                cx.stop_propagation();
+                this.open_history_run_in_new_tab(run_mid.clone(), window, cx);
+            }
+        }))
         .child(
             div()
                 .w(px(44.0))
@@ -1238,6 +1245,7 @@ fn render_archived_segment(
                         None => space_name.to_string(),
                     };
                     let restore_id = arch.id.clone();
+                    let restore_mid_id = arch.id.clone();
                     let delete_id = arch.id.clone();
                     let age = arch.age_label(now);
                     let preview = arch.preview();
@@ -1252,6 +1260,12 @@ fn render_archived_segment(
                         .border_color(palette.card_border)
                         .items_center()
                         .gap_3()
+                        .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                            if event.is_middle_click() {
+                                cx.stop_propagation();
+                                this.restore_archived_tab(restore_mid_id.clone(), window, cx);
+                            }
+                        }))
                         .child(
                             div()
                                 .w(px(2.5))
