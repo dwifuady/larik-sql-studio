@@ -11,6 +11,7 @@ mod motion;
 mod notes_ui;
 mod popout_tab;
 mod results_table;
+mod schema_explorer;
 mod settings_page;
 mod snippets_page;
 mod studio;

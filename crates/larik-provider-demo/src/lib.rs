@@ -8,7 +8,7 @@ use larik_data::{
     ColumnSchema, ConnectionProfile, ConnectionState, DatabaseConnection, DatabaseInfo,
     DatabaseProvider, EditorLanguage, ForeignKeySchema, ProviderSetting, ProviderSettingKind,
     QueryColumn, QueryExecutionOptions, QueryResult, RoutineKind, RoutineParameter, RoutineSchema,
-    TableKind, TableSchema,
+    SchemaObjectKind, TableKind, TableSchema,
 };
 
 pub const DEMO_PROVIDER_ID: &str = "demo";
@@ -153,6 +153,19 @@ fn demo_tables() -> Vec<TableSchema> {
             primary_key: vec!["id".into()],
             foreign_keys: vec![],
         },
+        TableSchema {
+            schema: "dbo".into(),
+            name: "customer_order_summary".into(),
+            kind: TableKind::View,
+            columns: vec![
+                col("customer_id", "int", false),
+                col("full_name", "nvarchar(120)", false),
+                col("order_count", "int", false),
+                col("lifetime_spend", "decimal(14,2)", false),
+            ],
+            primary_key: vec![],
+            foreign_keys: vec![],
+        },
     ]
 }
 
@@ -244,6 +257,66 @@ impl DatabaseConnection for DemoConnection {
                 }],
             },
         ])
+    }
+
+    async fn get_object_definition(
+        &mut self,
+        _schema: Option<&str>,
+        name: &str,
+        kind: SchemaObjectKind,
+        _database: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let def = match (kind, name.to_ascii_lowercase().as_str()) {
+            (SchemaObjectKind::View, "customer_order_summary") => Some(
+                "CREATE VIEW [dbo].[customer_order_summary]\n\
+AS\n\
+SELECT\n\
+    c.id AS customer_id,\n\
+    c.full_name,\n\
+    COUNT(o.id) AS order_count,\n\
+    COALESCE(SUM(o.total_amount), 0) AS lifetime_spend\n\
+FROM dbo.customers c\n\
+LEFT JOIN dbo.orders o ON o.customer_id = c.id\n\
+GROUP BY c.id, c.full_name;"
+                    .to_string(),
+            ),
+            (SchemaObjectKind::Procedure, "get_customer_orders") => Some(
+                "CREATE PROCEDURE [dbo].[get_customer_orders]\n\
+    @customer_id INT\n\
+AS\n\
+BEGIN\n\
+    SET NOCOUNT ON;\n\
+\n\
+    SELECT\n\
+        o.id,\n\
+        o.total_amount,\n\
+        o.status,\n\
+        o.ordered_at\n\
+    FROM dbo.orders o\n\
+    WHERE o.customer_id = @customer_id\n\
+    ORDER BY o.ordered_at DESC;\n\
+END;"
+                    .to_string(),
+            ),
+            (SchemaObjectKind::Function, "order_subtotal") => Some(
+                "CREATE FUNCTION [dbo].[order_subtotal] (@order_id INT)\n\
+RETURNS DECIMAL(12, 2)\n\
+AS\n\
+BEGIN\n\
+    DECLARE @total DECIMAL(12, 2);\n\
+\n\
+    SELECT @total = COALESCE(SUM(quantity * unit_price), 0)\n\
+    FROM dbo.order_items\n\
+    WHERE order_id = @order_id;\n\
+\n\
+    RETURN @total;\n\
+END;"
+                    .to_string(),
+            ),
+            _ => None,
+        };
+        Ok(def)
     }
 
     async fn execute_batch(
@@ -500,6 +573,12 @@ fn generate_rows(table: &TableSchema, count: usize) -> Vec<Vec<Option<String>>> 
                 Some(PRODUCTS[i % PRODUCTS.len()].to_string()),
                 Some(format!("{:.2}", 89.00 + (i as f64) * 31.75)),
                 Some(((i * 17) % 120).to_string()),
+            ],
+            "customer_order_summary" => vec![
+                Some(n.to_string()),
+                Some(PEOPLE[i % PEOPLE.len()].to_string()),
+                Some(((i % 12) + 1).to_string()),
+                Some(format!("{:.2}", 249.50 + (i as f64) * 145.25)),
             ],
             _ => table
                 .columns

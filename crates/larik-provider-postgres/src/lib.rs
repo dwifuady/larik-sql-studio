@@ -11,7 +11,7 @@ use larik_data::{
     ColumnSchema, ConnectionProfile, ConnectionState, DatabaseConnection, DatabaseInfo,
     DatabaseProvider, EditorLanguage, ForeignKeySchema, ProviderSetting, ProviderSettingKind,
     QueryColumn, QueryExecutionOptions, QueryResult, RoutineKind, RoutineParameter, RoutineSchema,
-    TableKind, TableSchema,
+    SchemaObjectKind, TableKind, TableSchema,
 };
 use native_tls::TlsConnector;
 use postgres_native_tls::MakeTlsConnector;
@@ -1026,6 +1026,80 @@ ORDER BY r.routine_schema, r.routine_name, r.specific_name, p.ordinal_position;
         }
 
         Ok(by_name.into_values().map(|(_, r)| r).collect())
+    }
+
+    async fn get_object_definition(
+        &mut self,
+        schema: Option<&str>,
+        name: &str,
+        kind: SchemaObjectKind,
+        database: Option<&str>,
+    ) -> Result<Option<String>> {
+        let session = self.ensure_session(database).await?;
+        let schema_param = schema.map(str::trim).unwrap_or("");
+
+        match kind {
+            SchemaObjectKind::View => {
+                let sql = "SELECT n.nspname, c.relkind::text, pg_catalog.pg_get_viewdef(c.oid, true) \
+                    FROM pg_catalog.pg_class c \
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                    WHERE n.nspname = COALESCE(NULLIF($1, ''), current_schema()) \
+                      AND c.relname = $2 \
+                      AND c.relkind IN ('v', 'm') \
+                    LIMIT 1";
+                let row = session
+                    .client
+                    .query_opt(sql, &[&schema_param, &name])
+                    .await
+                    .map_err(format_pg_error_anyhow)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let resolved_schema: String = row.get(0);
+                let relkind: String = row.get(1);
+                let body: Option<String> = row.get(2);
+                let Some(body) = body.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                    return Ok(None);
+                };
+                let lang = SqlLanguage::postgres();
+                let qualified = lang.qualified_identifier(Some(&resolved_schema), name);
+                let suffix = if body.ends_with(';') { "" } else { ";" };
+                let ddl = if relkind == "m" {
+                    format!("CREATE MATERIALIZED VIEW {qualified} AS\n{body}{suffix}")
+                } else {
+                    format!("CREATE OR REPLACE VIEW {qualified} AS\n{body}{suffix}")
+                };
+                Ok(Some(ddl))
+            }
+            SchemaObjectKind::Procedure | SchemaObjectKind::Function => {
+                let prokind_clause = match kind {
+                    SchemaObjectKind::Procedure => "p.prokind = 'p'",
+                    _ => "p.prokind <> 'p'",
+                };
+                let sql = format!(
+                    "SELECT pg_catalog.pg_get_functiondef(p.oid) \
+                     FROM pg_catalog.pg_proc p \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace \
+                     WHERE n.nspname = COALESCE(NULLIF($1, ''), current_schema()) \
+                       AND p.proname = $2 \
+                       AND {prokind_clause} \
+                     ORDER BY p.oid \
+                     LIMIT 1"
+                );
+                let row = session
+                    .client
+                    .query_opt(&sql, &[&schema_param, &name])
+                    .await
+                    .map_err(format_pg_error_anyhow)?;
+                let Some(row) = row else {
+                    return Ok(None);
+                };
+                let def: Option<String> = row.get(0);
+                Ok(def
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()))
+            }
+        }
     }
 
     async fn estimate_row_count(

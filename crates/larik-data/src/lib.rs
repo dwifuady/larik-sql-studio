@@ -240,6 +240,105 @@ pub enum RoutineKind {
     Function,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaObjectKind {
+    View,
+    Procedure,
+    Function,
+}
+
+impl SchemaObjectKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::View => "view",
+            Self::Procedure => "stored procedure",
+            Self::Function => "function",
+        }
+    }
+}
+
+fn skip_ws_and_sql_comments(s: &str, mut i: usize) -> usize {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    loop {
+        while i < n && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i + 1 < n && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < n && depth > 0 {
+                if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if i + 1 < n && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+fn read_sql_word(s: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    if start >= n || !bytes[start].is_ascii_alphabetic() {
+        return None;
+    }
+    let mut end = start;
+    while end < n && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    Some((&s[start..end], end))
+}
+
+pub fn script_as_alter(definition: &str) -> String {
+    let first_start = skip_ws_and_sql_comments(definition, 0);
+    let Some((first_word, first_end)) = read_sql_word(definition, first_start) else {
+        return definition.to_string();
+    };
+    if !first_word.eq_ignore_ascii_case("CREATE") {
+        return definition.to_string();
+    }
+    let second_start = skip_ws_and_sql_comments(definition, first_end);
+    let Some((second_word, _)) = read_sql_word(definition, second_start) else {
+        return definition.to_string();
+    };
+    if second_word.eq_ignore_ascii_case("OR") {
+        return definition.to_string();
+    }
+    if !(second_word.eq_ignore_ascii_case("VIEW")
+        || second_word.eq_ignore_ascii_case("PROC")
+        || second_word.eq_ignore_ascii_case("PROCEDURE")
+        || second_word.eq_ignore_ascii_case("FUNCTION"))
+    {
+        return definition.to_string();
+    }
+    let replacement = if first_word.chars().all(|c| c.is_ascii_lowercase()) {
+        "alter"
+    } else {
+        "ALTER"
+    };
+    let mut out = String::with_capacity(definition.len());
+    out.push_str(&definition[..first_start]);
+    out.push_str(replacement);
+    out.push_str(&definition[first_end..]);
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutineParameter {
     pub name: String,
@@ -431,16 +530,53 @@ pub trait EditorLanguage: Send + Sync {
         format!("[{}]", identifier.replace(']', "]]"))
     }
 
-    fn preview_statement(&self, schema: Option<&str>, table: &str, limit: usize) -> String {
-        let qualified = match schema.map(str::trim).filter(|s| !s.is_empty()) {
+    fn qualified_identifier(&self, schema: Option<&str>, name: &str) -> String {
+        match schema.map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => format!(
                 "{}.{}",
                 self.quote_identifier(s),
-                self.quote_identifier(table)
+                self.quote_identifier(name)
             ),
-            None => self.quote_identifier(table),
-        };
+            None => self.quote_identifier(name),
+        }
+    }
+
+    fn preview_statement(&self, schema: Option<&str>, table: &str, limit: usize) -> String {
+        let qualified = self.qualified_identifier(schema, table);
         format!("SELECT * FROM {qualified} LIMIT {limit};")
+    }
+
+    fn routine_call_statement(&self, routine: &RoutineSchema) -> String {
+        let schema_opt = (!routine.schema.trim().is_empty()).then_some(routine.schema.as_str());
+        let qualified = self.qualified_identifier(schema_opt, &routine.name);
+        let args = routine
+            .parameters
+            .iter()
+            .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                Some(dt) => format!("/* {}: {dt} */", p.name),
+                None => format!("/* {} */", p.name),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        match routine.kind {
+            RoutineKind::Procedure => format!("CALL {qualified}({args});"),
+            RoutineKind::Function => format!("SELECT * FROM {qualified}({args});"),
+        }
+    }
+
+    fn join_clause(
+        &self,
+        source_schema: Option<&str>,
+        source_table: &str,
+        fk: &ForeignKeySchema,
+    ) -> String {
+        let source = self.qualified_identifier(source_schema, source_table);
+        let target = self.qualified_identifier(fk.referenced_schema.as_deref(), &fk.referenced_table);
+        format!(
+            "INNER JOIN {target} ON {source}.{} = {target}.{}",
+            self.quote_identifier(&fk.column),
+            self.quote_identifier(&fk.referenced_column),
+        )
     }
 
     fn suggest_completions(&self, request: &CompletionRequest<'_>) -> CompletionResult {
@@ -487,6 +623,16 @@ pub trait DatabaseConnection: Send + Sync {
 
     async fn get_routines(&mut self, _database: Option<&str>) -> anyhow::Result<Vec<RoutineSchema>> {
         Ok(Vec::new())
+    }
+
+    async fn get_object_definition(
+        &mut self,
+        _schema: Option<&str>,
+        _name: &str,
+        _kind: SchemaObjectKind,
+        _database: Option<&str>,
+    ) -> anyhow::Result<Option<String>> {
+        Ok(None)
     }
 
     async fn execute_batch(
@@ -767,5 +913,37 @@ mod tests {
         assert_eq!(unknown.text, "SELECT ${foo}, ${bar FROM ${unclosed");
         assert_eq!(unknown.caret_offset, unknown.text.len());
         assert_eq!(unknown.selection, None);
+    }
+
+    #[test]
+    fn script_as_alter_rewrites_create_ddl_and_preserves_comments_and_or_replace() {
+        assert_eq!(
+            script_as_alter("CREATE PROCEDURE [dbo].[foo] AS SELECT 1;"),
+            "ALTER PROCEDURE [dbo].[foo] AS SELECT 1;"
+        );
+        assert_eq!(
+            script_as_alter("-- header\n/* block */\ncreate view dbo.v AS SELECT 1;"),
+            "-- header\n/* block */\nalter view dbo.v AS SELECT 1;"
+        );
+        assert_eq!(
+            script_as_alter("CREATE PROC dbo.p AS SELECT 1;"),
+            "ALTER PROC dbo.p AS SELECT 1;"
+        );
+        assert_eq!(
+            script_as_alter("CREATE FUNCTION dbo.f() RETURNS INT AS BEGIN RETURN 1 END"),
+            "ALTER FUNCTION dbo.f() RETURNS INT AS BEGIN RETURN 1 END"
+        );
+        assert_eq!(
+            script_as_alter("CREATE OR ALTER PROCEDURE dbo.p AS SELECT 1;"),
+            "CREATE OR ALTER PROCEDURE dbo.p AS SELECT 1;"
+        );
+        assert_eq!(
+            script_as_alter("CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"),
+            "CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"
+        );
+        assert_eq!(
+            script_as_alter("CREATE MATERIALIZED VIEW public.mv AS SELECT 1;"),
+            "CREATE MATERIALIZED VIEW public.mv AS SELECT 1;"
+        );
     }
 }

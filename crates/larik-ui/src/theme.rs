@@ -5,7 +5,7 @@ use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::{App, Hsla, Window, WindowAppearance, hsla, rgb, transparent_black};
 use larik_core::ThemePreference;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StudioPalette {
     pub card_bg: Hsla,
     pub card_border: Hsla,
@@ -31,7 +31,7 @@ pub struct StudioPalette {
     pub danger: Hsla,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArcSpaceTheme {
     pub is_dark: bool,
     pub frame_bg: Hsla,
