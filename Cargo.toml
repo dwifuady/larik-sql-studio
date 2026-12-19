@@ -8,7 +8,6 @@ members = [
     "crates/larik-provider-mongodb",
     "crates/larik-core",
     "crates/larik-mcp",
-    "crates/larik-update",
     "crates/larik-ui",
 ]
 
@@ -45,6 +44,10 @@ larik-provider-mssql = { path = "crates/larik-provider-mssql" }
 larik-provider-postgres = { path = "crates/larik-provider-postgres" }
 larik-provider-mongodb = { path = "crates/larik-provider-mongodb" }
 larik-core = { path = "crates/larik-core" }
+studio-core = { git = "https://github.com/dwifuady/studio-shell.git", tag = "v0.1.0" }
+studio-update = { git = "https://github.com/dwifuady/studio-shell.git", tag = "v0.1.0" }
+studio-shell = { git = "https://github.com/dwifuady/studio-shell.git", tag = "v0.1.0" }
+studio-mcp = { git = "https://github.com/dwifuady/studio-shell.git", tag = "v0.1.0" }
 
 [profile.release]
 lto = "thin"

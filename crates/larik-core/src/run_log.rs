@@ -158,7 +158,10 @@ pub fn truncate_statement(statement: &str) -> String {
     if statement.chars().count() <= MAX_RECORDED_STATEMENT_CHARS {
         return statement.to_string();
     }
-    statement.chars().take(MAX_RECORDED_STATEMENT_CHARS).collect()
+    statement
+        .chars()
+        .take(MAX_RECORDED_STATEMENT_CHARS)
+        .collect()
 }
 
 pub fn normalize_retention_days(days: i32) -> i32 {

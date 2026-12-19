@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 use larik_data::grid_actions::{
     ColumnOrigin, ColumnReference, RowEditPlan, RowEditResolution, SqlDialectKind,
-    VirtualReference, build_dml_plan, format_in_clause, format_tsv_selection,
-    format_values_clause, resolve_column_origins, resolve_column_references, resolve_row_edit,
+    VirtualReference, build_dml_plan, format_in_clause, format_tsv_selection, format_values_clause,
+    resolve_column_origins, resolve_column_references, resolve_row_edit,
 };
 use larik_data::{QueryResult, TableSchema};
 
@@ -307,8 +307,11 @@ impl ResultTableDelegate {
                     .resizable(true)
                     .movable(true),
             );
-            self.column_types
-                .push(col.data_type.as_ref().map(|t| SharedString::from(t.clone())));
+            self.column_types.push(
+                col.data_type
+                    .as_ref()
+                    .map(|t| SharedString::from(t.clone())),
+            );
             self.col_order.push(idx);
         }
 
@@ -820,10 +823,7 @@ impl ResultTableDelegate {
 
         if !with_headers && top == bottom && left == right {
             let src_col = self.col_order[left];
-            let text = self
-                .display_value(top, src_col)
-                .unwrap_or("")
-                .to_string();
+            let text = self.display_value(top, src_col).unwrap_or("").to_string();
             return Some((text, 1, 1));
         }
 
@@ -863,7 +863,10 @@ impl ResultTableDelegate {
             for vc in left..=right {
                 let src_col = self.col_order[vc];
                 let val = self.display_value(r, src_col);
-                let ty = src.columns.get(src_col).and_then(|c| c.data_type.as_deref());
+                let ty = src
+                    .columns
+                    .get(src_col)
+                    .and_then(|c| c.data_type.as_deref());
                 cells.push((val, ty));
             }
         }
@@ -892,7 +895,10 @@ impl ResultTableDelegate {
             for vc in left..=right {
                 let src_col = self.col_order[vc];
                 let val = self.display_value(r, src_col);
-                let ty = src.columns.get(src_col).and_then(|c| c.data_type.as_deref());
+                let ty = src
+                    .columns
+                    .get(src_col)
+                    .and_then(|c| c.data_type.as_deref());
                 row.push((val, ty));
             }
             rows.push(row);
@@ -1114,8 +1120,7 @@ impl TableDelegate for ResultTableDelegate {
                 .text_size(px(11.5))
                 .font_family(mono)
                 .when(is_deleted, |el| {
-                    el.bg(theme.danger.opacity(0.18))
-                        .text_color(theme.danger)
+                    el.bg(theme.danger.opacity(0.18)).text_color(theme.danger)
                 })
                 .when(!is_deleted, |el| {
                     el.text_color(theme.muted_foreground.opacity(0.75))
@@ -1126,9 +1131,9 @@ impl TableDelegate for ResultTableDelegate {
         let vis_col = col_ix - 1;
         let src_col = self.col_order.get(vis_col).copied().unwrap_or(vis_col);
         let is_edited = self.staged_edits.contains_key(&(row_ix, src_col));
-        let in_multi_selection = self.selection.is_some_and(|sel| {
-            !sel.is_single_cell() && sel.contains(row_ix, vis_col)
-        });
+        let in_multi_selection = self
+            .selection
+            .is_some_and(|sel| !sel.is_single_cell() && sel.contains(row_ix, vis_col));
         let cell = self.preview_cell(row_ix, src_col);
 
         let mut wrapper = div()
@@ -1187,7 +1192,11 @@ impl TableDelegate for ResultTableDelegate {
         if col_ix == 0 {
             return (row_ix + 1).to_string();
         }
-        let src_col = self.col_order.get(col_ix - 1).copied().unwrap_or(col_ix - 1);
+        let src_col = self
+            .col_order
+            .get(col_ix - 1)
+            .copied()
+            .unwrap_or(col_ix - 1);
         self.display_value(row_ix, src_col)
             .unwrap_or("NULL")
             .to_string()
@@ -1332,7 +1341,9 @@ mod tests {
         let (cell_copy, r, c) = delegate.copy_selection(false).unwrap();
         assert_eq!((cell_copy.as_str(), r, c), ("Alicia", 1, 1));
 
-        let (vals, rows) = delegate.copy_selection_as_values(SqlDialectKind::TSql).unwrap();
+        let (vals, rows) = delegate
+            .copy_selection_as_values(SqlDialectKind::TSql)
+            .unwrap();
         assert_eq!(rows, 1);
         assert_eq!(vals, "VALUES (1, N'Alicia')");
 

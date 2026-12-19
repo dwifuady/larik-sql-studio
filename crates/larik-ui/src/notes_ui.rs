@@ -8,8 +8,8 @@ use gpui_kit::component::theme::ActiveTheme;
 use gpui_kit::component::{Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, div, hsla, px,
+    AnyElement, Context, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, div, hsla, px,
 };
 use larik_core::notes::{
     NoteAnchorState, NoteKind, NoteRecord, describe_anchor, edited_label, floor_char_boundary,
@@ -18,9 +18,9 @@ use larik_core::notes::{
 use larik_core::{SpaceState, TabState};
 use larik_data::EditorLanguage;
 
-use crate::motion::animate_drawer_enter;
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
+use studio_shell::motion::animate_drawer_enter;
 
 pub const NOTES_PANE_WIDTH: f32 = 336.0;
 
@@ -185,7 +185,9 @@ pub fn render_notes_toolbar_button(
                 .border_1()
                 .border_color(palette.accent.opacity(0.45))
         })
-        .when(!notes_pane_open, |el| el.hover(|s| s.bg(palette.subtle_hover)))
+        .when(!notes_pane_open, |el| {
+            el.hover(|s| s.bg(palette.subtle_hover))
+        })
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_notes_pane(cx);
         }))
@@ -273,7 +275,10 @@ pub fn render_notes_pane(
         for tab in &space.tabs {
             if let Some(list) = notes_by_tab.get(&tab.id) {
                 total += list.len();
-                lost += list.iter().filter(|n| n.state == NoteAnchorState::Lost).count();
+                lost += list
+                    .iter()
+                    .filter(|n| n.state == NoteAnchorState::Lost)
+                    .count();
             }
         }
         (total, lost)
@@ -302,7 +307,10 @@ pub fn render_notes_pane(
         }
         NoteScope::Unanchored => {
             if let Some(tab) = active_tab {
-                for entry in tab_notes.iter().filter(|n| n.state == NoteAnchorState::Lost) {
+                for entry in tab_notes
+                    .iter()
+                    .filter(|n| n.state == NoteAnchorState::Lost)
+                {
                     rows.push(DisplayRow {
                         entry,
                         tab,
@@ -337,7 +345,13 @@ pub fn render_notes_pane(
             .cmp(&b_lost)
             .then_with(|| (!a.is_active_tab).cmp(&(!b.is_active_tab)))
             .then_with(|| a.tab_rail_ix.cmp(&b.tab_rail_ix))
-            .then_with(|| a.entry.record.anchor.start.cmp(&b.entry.record.anchor.start))
+            .then_with(|| {
+                a.entry
+                    .record
+                    .anchor
+                    .start
+                    .cmp(&b.entry.record.anchor.start)
+            })
             .then_with(|| a.entry.record.created_at.cmp(&b.entry.record.created_at))
     });
 
@@ -474,10 +488,7 @@ pub fn render_notes_pane(
                     "No notes in this workspace",
                     "Notes left on any tab in this workspace appear here.",
                 ),
-                NoteScope::Unanchored => (
-                    "Every note is anchored",
-                    "Nothing needs a new anchor.",
-                ),
+                NoteScope::Unanchored => ("Every note is anchored", "Nothing needs a new anchor."),
             };
             v_flex()
                 .flex_1()
@@ -884,7 +895,8 @@ pub fn render_editor_note_overlays(
     }
 
     for marker in markers {
-        let line_y = top_inset + (marker.start_line.saturating_sub(1) as f32) * lh + scroll_offset_y;
+        let line_y =
+            top_inset + (marker.start_line.saturating_sub(1) as f32) * lh + scroll_offset_y;
         let badge_h = 22.0_f32;
         let top = line_y + ((lh - badge_h) * 0.5).max(0.0);
         if top + badge_h < 0.0 {
@@ -996,63 +1008,60 @@ pub fn render_note_editor_popover(
                                 .items_center()
                                 .justify_between()
                                 .gap_1()
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(3.0))
-                                        .children(NoteKind::ALL.into_iter().map(|kind| {
-                                            let selected = kind == active_kind;
-                                            let k_color = note_kind_color(kind, palette);
-                                            h_flex()
-                                                .id(SharedString::from(format!(
-                                                    "note-kind-{}",
-                                                    kind.as_str()
-                                                )))
-                                                .h(px(24.0))
-                                                .px(px(7.0))
-                                                .gap(px(4.0))
-                                                .rounded(px(6.0))
-                                                .items_center()
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    palette.accent
-                                                } else {
-                                                    gpui_kit::transparent_black()
-                                                })
-                                                .when(selected, |el| el.bg(palette.accent_soft))
-                                                .when(!selected, |el| {
-                                                    el.hover(|s| s.bg(palette.subtle_hover))
-                                                })
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.set_active_note_kind(kind, cx);
-                                                }))
-                                                .child(
-                                                    Icon::new(note_kind_icon(kind))
-                                                        .size(px(10.0))
-                                                        .text_color(if selected {
-                                                            k_color
-                                                        } else {
-                                                            palette.text_muted
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .font_weight(if selected {
-                                                            gpui_kit::FontWeight::SEMIBOLD
-                                                        } else {
-                                                            gpui_kit::FontWeight::NORMAL
-                                                        })
-                                                        .text_color(if selected {
-                                                            palette.text_primary
-                                                        } else {
-                                                            palette.text_muted
-                                                        })
-                                                        .child(kind.label()),
-                                                )
-                                        })),
-                                )
+                                .child(h_flex().items_center().gap(px(3.0)).children(
+                                    NoteKind::ALL.into_iter().map(|kind| {
+                                        let selected = kind == active_kind;
+                                        let k_color = note_kind_color(kind, palette);
+                                        h_flex()
+                                            .id(SharedString::from(format!(
+                                                "note-kind-{}",
+                                                kind.as_str()
+                                            )))
+                                            .h(px(24.0))
+                                            .px(px(7.0))
+                                            .gap(px(4.0))
+                                            .rounded(px(6.0))
+                                            .items_center()
+                                            .border_1()
+                                            .border_color(if selected {
+                                                palette.accent
+                                            } else {
+                                                gpui_kit::transparent_black()
+                                            })
+                                            .when(selected, |el| el.bg(palette.accent_soft))
+                                            .when(!selected, |el| {
+                                                el.hover(|s| s.bg(palette.subtle_hover))
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_active_note_kind(kind, cx);
+                                            }))
+                                            .child(
+                                                Icon::new(note_kind_icon(kind))
+                                                    .size(px(10.0))
+                                                    .text_color(if selected {
+                                                        k_color
+                                                    } else {
+                                                        palette.text_muted
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.0))
+                                                    .font_weight(if selected {
+                                                        gpui_kit::FontWeight::SEMIBOLD
+                                                    } else {
+                                                        gpui_kit::FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if selected {
+                                                        palette.text_primary
+                                                    } else {
+                                                        palette.text_muted
+                                                    })
+                                                    .child(kind.label()),
+                                            )
+                                    }),
+                                ))
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -1104,15 +1113,13 @@ pub fn render_note_editor_popover(
                             h_flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .child(
-                                    Icon::new(IconName::Pin)
-                                        .size(px(9.5))
-                                        .text_color(if is_lost {
-                                            palette.warning
-                                        } else {
-                                            palette.text_muted
-                                        }),
-                                )
+                                .child(Icon::new(IconName::Pin).size(px(9.5)).text_color(
+                                    if is_lost {
+                                        palette.warning
+                                    } else {
+                                        palette.text_muted
+                                    },
+                                ))
                                 .child(
                                     div()
                                         .text_size(px(10.0))

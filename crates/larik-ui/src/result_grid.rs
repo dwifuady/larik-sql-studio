@@ -79,10 +79,7 @@ impl GridScrollHandle {
         let mut inner = self.0.borrow_mut();
         let max_x = (inner.content_size.width - inner.viewport_bounds.size.width).max(px(0.0));
         let max_y = (inner.content_size.height - inner.viewport_bounds.size.height).max(px(0.0));
-        let clamped = point(
-            next.x.clamp(-max_x, px(0.0)),
-            next.y.clamp(-max_y, px(0.0)),
-        );
+        let clamped = point(next.x.clamp(-max_x, px(0.0)), next.y.clamp(-max_y, px(0.0)));
         if (f32::from(clamped.x) - f32::from(inner.offset.x)).abs() > 1e-4
             || (f32::from(clamped.y) - f32::from(inner.offset.y)).abs() > 1e-4
         {
@@ -328,7 +325,11 @@ impl Focusable for ResultGridState {
 }
 
 impl ResultGridState {
-    pub fn new(delegate: ResultTableDelegate, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        delegate: ResultTableDelegate,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let gutter_width = delegate.gutter_width();
         let col_widths = delegate.data_column_widths();
         let col_offsets = build_col_offsets(&col_widths);
@@ -571,12 +572,7 @@ impl ResultGridState {
         cx.notify();
     }
 
-    fn move_focus_by(
-        &mut self,
-        drow: isize,
-        dcol: isize,
-        cx: &mut Context<Self>,
-    ) {
+    fn move_focus_by(&mut self, drow: isize, dcol: isize, cx: &mut Context<Self>) {
         let rows = self.delegate.row_count();
         let data_cols = self.delegate.data_col_count();
         if rows == 0 || data_cols == 0 {
@@ -618,13 +614,12 @@ impl ResultGridState {
         ((body_h / ROW_HEIGHT_PX).floor() as isize).max(1)
     }
 
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollEvent,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let mut delta = event.delta.pixel_delta(px(WHEEL_LINE_HEIGHT_PX));
-        if event.modifiers.shift && f32::from(delta.x).abs() < 1e-3 && f32::from(delta.y).abs() > 0.0 {
+        if event.modifiers.shift
+            && f32::from(delta.x).abs() < 1e-3
+            && f32::from(delta.y).abs() > 0.0
+        {
             delta = point(delta.y, px(0.0));
         }
         let cur = self.scroll_handle.offset();
@@ -854,7 +849,9 @@ impl ResultGridState {
         }
 
         let colors = GridPaletteColors::from_app(cx);
-        self.shaped_cache.borrow_mut().ensure_theme(colors.theme_key);
+        self.shaped_cache
+            .borrow_mut()
+            .ensure_theme(colors.theme_key);
 
         let origin = bounds.origin;
         let total_w = f32::from(bounds.size.width);
@@ -882,7 +879,10 @@ impl ResultGridState {
         } else {
             0
         };
-        let render_end_row = vis_rows.end.max((vis_rows.start + extra_stripe_rows).min(rows_count.max(vis_rows.start + extra_stripe_rows)));
+        let render_end_row = vis_rows.end.max(
+            (vis_rows.start + extra_stripe_rows)
+                .min(rows_count.max(vis_rows.start + extra_stripe_rows)),
+        );
 
         let mono_font = Font {
             family: colors.mono_family.clone(),
@@ -916,7 +916,8 @@ impl ResultGridState {
             let mut cache = self.shaped_cache.borrow_mut();
 
             for row_ix in vis_rows.start..render_end_row {
-                let row_y = f32::from(origin.y) + header_h + (row_ix as f32 * ROW_HEIGHT_PX) - scroll_y;
+                let row_y =
+                    f32::from(origin.y) + header_h + (row_ix as f32 * ROW_HEIGHT_PX) - scroll_y;
                 if row_y >= f32::from(origin.y) + total_h {
                     break;
                 }
@@ -947,7 +948,8 @@ impl ResultGridState {
                 }
 
                 for vis_col in vis_cols.clone() {
-                    let col_x = f32::from(origin.x) + gutter_w + self.col_offsets[vis_col] - scroll_x;
+                    let col_x =
+                        f32::from(origin.x) + gutter_w + self.col_offsets[vis_col] - scroll_x;
                     let col_w = self.col_widths[vis_col];
                     let cell_bounds = Bounds {
                         origin: point(px(col_x), px(row_y)),
@@ -979,7 +981,10 @@ impl ResultGridState {
 
                     let text_clip = Bounds {
                         origin: point(px(col_x + CELL_PAD_X_PX), px(row_y)),
-                        size: size(px((col_w - CELL_PAD_X_PX * 2.0).max(0.0)), px(ROW_HEIGHT_PX)),
+                        size: size(
+                            px((col_w - CELL_PAD_X_PX * 2.0).max(0.0)),
+                            px(ROW_HEIGHT_PX),
+                        ),
                     };
                     if f32::from(text_clip.size.width) > 1.0 {
                         let cell_preview = self.delegate.preview_cell(row_ix, src_col);
@@ -1014,25 +1019,21 @@ impl ResultGridState {
                             ),
                         };
 
-                        let shaped = cache.get_or_shape(
-                            label,
-                            style,
-                            font_size,
-                            font,
-                            color,
-                            strike,
-                            window,
+                        let shaped = cache
+                            .get_or_shape(label, style, font_size, font, color, strike, window);
+                        window.with_content_mask(
+                            Some(ContentMask { bounds: text_clip }),
+                            |window| {
+                                let _ = shaped.paint(
+                                    point(px(col_x + CELL_PAD_X_PX), px(row_y)),
+                                    px(ROW_HEIGHT_PX),
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
                         );
-                        window.with_content_mask(Some(ContentMask { bounds: text_clip }), |window| {
-                            let _ = shaped.paint(
-                                point(px(col_x + CELL_PAD_X_PX), px(row_y)),
-                                px(ROW_HEIGHT_PX),
-                                TextAlign::Left,
-                                None,
-                                window,
-                                cx,
-                            );
-                        });
                     }
 
                     if is_deleted || is_edited {
@@ -1057,201 +1058,219 @@ impl ResultGridState {
             size: size(px(gutter_w), px(body_h)),
         };
 
-        window.with_content_mask(Some(ContentMask { bounds: gutter_mask }), |window| {
-            window.paint_quad(fill(gutter_mask, colors.table_bg));
-            let mut cache = self.shaped_cache.borrow_mut();
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: gutter_mask,
+            }),
+            |window| {
+                window.paint_quad(fill(gutter_mask, colors.table_bg));
+                let mut cache = self.shaped_cache.borrow_mut();
 
-            for row_ix in vis_rows.start..render_end_row {
-                let row_y = f32::from(origin.y) + header_h + (row_ix as f32 * ROW_HEIGHT_PX) - scroll_y;
-                if row_y >= f32::from(origin.y) + total_h {
-                    break;
-                }
-                let g_bounds = Bounds {
-                    origin: point(origin.x, px(row_y)),
-                    size: size(px(gutter_w), px(ROW_HEIGHT_PX)),
-                };
-                let is_real_row = row_ix < rows_count;
-                let is_deleted = is_real_row && self.delegate.is_row_deleted(row_ix);
-                let is_hovered = is_real_row && hovered_row == Some(row_ix);
+                for row_ix in vis_rows.start..render_end_row {
+                    let row_y =
+                        f32::from(origin.y) + header_h + (row_ix as f32 * ROW_HEIGHT_PX) - scroll_y;
+                    if row_y >= f32::from(origin.y) + total_h {
+                        break;
+                    }
+                    let g_bounds = Bounds {
+                        origin: point(origin.x, px(row_y)),
+                        size: size(px(gutter_w), px(ROW_HEIGHT_PX)),
+                    };
+                    let is_real_row = row_ix < rows_count;
+                    let is_deleted = is_real_row && self.delegate.is_row_deleted(row_ix);
+                    let is_hovered = is_real_row && hovered_row == Some(row_ix);
 
-                if is_deleted {
-                    window.paint_quad(fill(g_bounds, colors.danger.opacity(0.18)));
-                } else if is_hovered {
-                    window.paint_quad(fill(g_bounds, colors.table_hover_bg));
-                } else if row_ix % 2 == 1 {
-                    window.paint_quad(fill(g_bounds, colors.table_even_bg));
+                    if is_deleted {
+                        window.paint_quad(fill(g_bounds, colors.danger.opacity(0.18)));
+                    } else if is_hovered {
+                        window.paint_quad(fill(g_bounds, colors.table_hover_bg));
+                    } else if row_ix % 2 == 1 {
+                        window.paint_quad(fill(g_bounds, colors.table_even_bg));
+                    }
+
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(origin.x, px(row_y + ROW_HEIGHT_PX - 1.0)),
+                            size: size(px(gutter_w), px(1.0)),
+                        },
+                        colors.row_border,
+                    ));
+
+                    if is_real_row {
+                        let label = self.delegate.row_number_label(row_ix);
+                        let (style, color) = if is_deleted {
+                            (CellTextStyle::RowNumberDeleted, colors.danger)
+                        } else {
+                            (
+                                CellTextStyle::RowNumber,
+                                colors.muted_foreground.opacity(0.75),
+                            )
+                        };
+                        let shaped = cache.get_or_shape(
+                            &label,
+                            style,
+                            px(11.5),
+                            &mono_font,
+                            color,
+                            false,
+                            window,
+                        );
+                        let _ = shaped.paint(
+                            point(origin.x, px(row_y)),
+                            px(ROW_HEIGHT_PX),
+                            TextAlign::Right,
+                            Some(px((gutter_w - CELL_PAD_X_PX).max(0.0))),
+                            window,
+                            cx,
+                        );
+                    }
                 }
 
                 window.paint_quad(fill(
                     Bounds {
-                        origin: point(origin.x, px(row_y + ROW_HEIGHT_PX - 1.0)),
-                        size: size(px(gutter_w), px(1.0)),
+                        origin: point(origin.x + px(gutter_w - 1.0), origin.y + px(header_h)),
+                        size: size(px(1.0), px(body_h)),
                     },
-                    colors.row_border,
+                    colors.border,
                 ));
-
-                if is_real_row {
-                    let label = self.delegate.row_number_label(row_ix);
-                    let (style, color) = if is_deleted {
-                        (CellTextStyle::RowNumberDeleted, colors.danger)
-                    } else {
-                        (
-                            CellTextStyle::RowNumber,
-                            colors.muted_foreground.opacity(0.75),
-                        )
-                    };
-                    let shaped = cache.get_or_shape(
-                        &label,
-                        style,
-                        px(11.5),
-                        &mono_font,
-                        color,
-                        false,
-                        window,
-                    );
-                    let _ = shaped.paint(
-                        point(origin.x, px(row_y)),
-                        px(ROW_HEIGHT_PX),
-                        TextAlign::Right,
-                        Some(px((gutter_w - CELL_PAD_X_PX).max(0.0))),
-                        window,
-                        cx,
-                    );
-                }
-            }
-
-            window.paint_quad(fill(
-                Bounds {
-                    origin: point(origin.x + px(gutter_w - 1.0), origin.y + px(header_h)),
-                    size: size(px(1.0), px(body_h)),
-                },
-                colors.border,
-            ));
-        });
+            },
+        );
 
         let header_mask = Bounds {
             origin: point(origin.x + px(gutter_w), origin.y),
             size: size(px(body_w), px(header_h)),
         };
 
-        window.with_content_mask(Some(ContentMask { bounds: header_mask }), |window| {
-            window.paint_quad(fill(header_mask, colors.table_head_bg));
-            let mut cache = self.shaped_cache.borrow_mut();
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: header_mask,
+            }),
+            |window| {
+                window.paint_quad(fill(header_mask, colors.table_head_bg));
+                let mut cache = self.shaped_cache.borrow_mut();
 
-            for vis_col in vis_cols.clone() {
-                let col_x = f32::from(origin.x) + gutter_w + self.col_offsets[vis_col] - scroll_x;
-                let col_w = self.col_widths[vis_col];
-                let name = self
-                    .delegate
-                    .column_name_for_vis(vis_col)
-                    .unwrap_or_default();
-                let data_type = self.delegate.column_type_for_vis(vis_col);
-                let has_fk = self.delegate.column_has_fk_for_vis(vis_col);
+                for vis_col in vis_cols.clone() {
+                    let col_x =
+                        f32::from(origin.x) + gutter_w + self.col_offsets[vis_col] - scroll_x;
+                    let col_w = self.col_widths[vis_col];
+                    let name = self
+                        .delegate
+                        .column_name_for_vis(vis_col)
+                        .unwrap_or_default();
+                    let data_type = self.delegate.column_type_for_vis(vis_col);
+                    let has_fk = self.delegate.column_has_fk_for_vis(vis_col);
 
-                let mut right_reserved = CELL_PAD_X_PX;
-                if let Some(ref dt) = data_type {
-                    let shaped_dt = cache.get_or_shape(
-                        dt,
-                        CellTextStyle::HeaderType,
-                        px(10.5),
-                        &mono_font,
-                        colors.muted_foreground.opacity(0.7),
-                        false,
-                        window,
-                    );
-                    let dt_w = f32::from(shaped_dt.width);
-                    if col_w > dt_w + 48.0 {
-                        let dt_x = col_x + col_w - CELL_PAD_X_PX - dt_w;
-                        let _ = shaped_dt.paint(
-                            point(px(dt_x), origin.y),
-                            px(header_h),
-                            TextAlign::Left,
-                            None,
+                    let mut right_reserved = CELL_PAD_X_PX;
+                    if let Some(ref dt) = data_type {
+                        let shaped_dt = cache.get_or_shape(
+                            dt,
+                            CellTextStyle::HeaderType,
+                            px(10.5),
+                            &mono_font,
+                            colors.muted_foreground.opacity(0.7),
+                            false,
                             window,
-                            cx,
                         );
-                        right_reserved += dt_w + 6.0;
+                        let dt_w = f32::from(shaped_dt.width);
+                        if col_w > dt_w + 48.0 {
+                            let dt_x = col_x + col_w - CELL_PAD_X_PX - dt_w;
+                            let _ = shaped_dt.paint(
+                                point(px(dt_x), origin.y),
+                                px(header_h),
+                                TextAlign::Left,
+                                None,
+                                window,
+                                cx,
+                            );
+                            right_reserved += dt_w + 6.0;
+                        }
                     }
-                }
 
-                let name_x = col_x + CELL_PAD_X_PX + if has_fk { 9.0 } else { 0.0 };
-                let name_max_w = (col_x + col_w - right_reserved - name_x).max(0.0);
+                    let name_x = col_x + CELL_PAD_X_PX + if has_fk { 9.0 } else { 0.0 };
+                    let name_max_w = (col_x + col_w - right_reserved - name_x).max(0.0);
 
-                if has_fk && col_w > 24.0 {
+                    if has_fk && col_w > 24.0 {
+                        window.paint_quad(fill(
+                            Bounds {
+                                origin: point(
+                                    px(col_x + CELL_PAD_X_PX),
+                                    origin.y + px((header_h - 5.0) * 0.5),
+                                ),
+                                size: size(px(5.0), px(5.0)),
+                            },
+                            colors.primary.opacity(0.85),
+                        ));
+                    }
+
+                    if name_max_w > 2.0 {
+                        let name_clip = Bounds {
+                            origin: point(px(name_x), origin.y),
+                            size: size(px(name_max_w), px(header_h)),
+                        };
+                        let shaped_name = cache.get_or_shape(
+                            &name,
+                            CellTextStyle::HeaderName,
+                            px(12.0),
+                            &header_font,
+                            colors.foreground,
+                            false,
+                            window,
+                        );
+                        window.with_content_mask(
+                            Some(ContentMask { bounds: name_clip }),
+                            |window| {
+                                let _ = shaped_name.paint(
+                                    point(px(name_x), origin.y),
+                                    px(header_h),
+                                    TextAlign::Left,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            },
+                        );
+                    }
+
+                    let sep_color = if self.hovered_resize_handle == Some(vis_col)
+                        || self.resize_drag.is_some_and(|r| r.vis_col == vis_col)
+                    {
+                        colors.primary
+                    } else {
+                        colors.row_border
+                    };
                     window.paint_quad(fill(
                         Bounds {
-                            origin: point(px(col_x + CELL_PAD_X_PX), origin.y + px((header_h - 5.0) * 0.5)),
-                            size: size(px(5.0), px(5.0)),
+                            origin: point(px(col_x + col_w - 1.0), origin.y + px(4.0)),
+                            size: size(px(1.0), px((header_h - 8.0).max(0.0))),
                         },
-                        colors.primary.opacity(0.85),
+                        sep_color,
                     ));
                 }
 
-                if name_max_w > 2.0 {
-                    let name_clip = Bounds {
-                        origin: point(px(name_x), origin.y),
-                        size: size(px(name_max_w), px(header_h)),
-                    };
-                    let shaped_name = cache.get_or_shape(
-                        &name,
-                        CellTextStyle::HeaderName,
-                        px(12.0),
-                        &header_font,
-                        colors.foreground,
-                        false,
-                        window,
-                    );
-                    window.with_content_mask(Some(ContentMask { bounds: name_clip }), |window| {
-                        let _ = shaped_name.paint(
-                            point(px(name_x), origin.y),
-                            px(header_h),
-                            TextAlign::Left,
-                            None,
-                            window,
-                            cx,
-                        );
-                    });
+                if let Some(drag) = self.header_drag
+                    && drag.dragging
+                    && let Some(gap) = drag.drop_gap
+                    && gap <= data_cols
+                {
+                    let gap_x = f32::from(origin.x) + gutter_w + self.col_offsets[gap] - scroll_x;
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(px(gap_x - 1.0), origin.y),
+                            size: size(px(2.0), px(header_h)),
+                        },
+                        colors.primary,
+                    ));
                 }
 
-                let sep_color = if self.hovered_resize_handle == Some(vis_col)
-                    || self.resize_drag.is_some_and(|r| r.vis_col == vis_col)
-                {
-                    colors.primary
-                } else {
-                    colors.row_border
-                };
                 window.paint_quad(fill(
                     Bounds {
-                        origin: point(px(col_x + col_w - 1.0), origin.y + px(4.0)),
-                        size: size(px(1.0), px((header_h - 8.0).max(0.0))),
+                        origin: point(origin.x + px(gutter_w), origin.y + px(header_h - 1.0)),
+                        size: size(px(body_w), px(1.0)),
                     },
-                    sep_color,
+                    colors.border,
                 ));
-            }
-
-            if let Some(drag) = self.header_drag
-                && drag.dragging
-                && let Some(gap) = drag.drop_gap
-                && gap <= data_cols
-            {
-                let gap_x = f32::from(origin.x) + gutter_w + self.col_offsets[gap] - scroll_x;
-                window.paint_quad(fill(
-                    Bounds {
-                        origin: point(px(gap_x - 1.0), origin.y),
-                        size: size(px(2.0), px(header_h)),
-                    },
-                    colors.primary,
-                ));
-            }
-
-            window.paint_quad(fill(
-                Bounds {
-                    origin: point(origin.x + px(gutter_w), origin.y + px(header_h - 1.0)),
-                    size: size(px(body_w), px(1.0)),
-                },
-                colors.border,
-            ));
-        });
+            },
+        );
 
         let corner_bounds = Bounds {
             origin,
@@ -1370,7 +1389,8 @@ impl Render for ResultGridState {
                 }),
             )
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !*hovered && (this.hovered_row.is_some() || this.hovered_resize_handle.is_some()) {
+                if !*hovered && (this.hovered_row.is_some() || this.hovered_resize_handle.is_some())
+                {
                     this.hovered_row = None;
                     this.hovered_resize_handle = None;
                     cx.notify();

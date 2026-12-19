@@ -123,11 +123,7 @@ impl SessionManager {
                             .iter()
                             .any(|d| d.is_accessible && d.name.eq_ignore_ascii_case(pref))
                     })
-                    .or_else(|| {
-                        profile
-                            .get_non_empty("database")
-                            .map(str::to_string)
-                    })
+                    .or_else(|| profile.get_non_empty("database").map(str::to_string))
                     .or_else(|| {
                         databases
                             .iter()
@@ -243,13 +239,8 @@ impl SessionManager {
                     .cloned()
                     .ok_or_else(|| anyhow!("Workspace is not connected."))?;
                 let mut conn = conn_arc.lock().await;
-                conn.get_object_definition(
-                    schema.as_deref(),
-                    &name,
-                    kind,
-                    database.as_deref(),
-                )
-                .await
+                conn.get_object_definition(schema.as_deref(), &name, kind, database.as_deref())
+                    .await
             }
             .await;
             let _ = tx.send(outcome);
@@ -277,9 +268,9 @@ impl SessionManager {
                 let conn_arc = match existing {
                     Some(c) => c,
                     None => {
-                        let provider = catalog
-                            .find(&profile.provider_id)
-                            .ok_or_else(|| anyhow!("Unknown provider '{}'.", profile.provider_id))?;
+                        let provider = catalog.find(&profile.provider_id).ok_or_else(|| {
+                            anyhow!("Unknown provider '{}'.", profile.provider_id)
+                        })?;
                         let mut conn = provider.create_connection(profile);
                         conn.open().await?;
                         let arc = Arc::new(Mutex::new(conn));
@@ -341,9 +332,9 @@ impl SessionManager {
                 let conn_arc = match existing {
                     Some(c) => c,
                     None => {
-                        let provider = catalog
-                            .find(&profile.provider_id)
-                            .ok_or_else(|| anyhow!("Unknown provider '{}'.", profile.provider_id))?;
+                        let provider = catalog.find(&profile.provider_id).ok_or_else(|| {
+                            anyhow!("Unknown provider '{}'.", profile.provider_id)
+                        })?;
                         let mut conn = provider.create_connection(profile);
                         conn.open().await?;
                         let arc = Arc::new(Mutex::new(conn));
@@ -391,9 +382,9 @@ impl SessionManager {
                 let conn_arc = match existing {
                     Some(c) => c,
                     None => {
-                        let provider = catalog
-                            .find(&profile.provider_id)
-                            .ok_or_else(|| anyhow!("Unknown provider '{}'.", profile.provider_id))?;
+                        let provider = catalog.find(&profile.provider_id).ok_or_else(|| {
+                            anyhow!("Unknown provider '{}'.", profile.provider_id)
+                        })?;
                         let mut conn = provider.create_connection(profile);
                         conn.open().await?;
                         let arc = Arc::new(Mutex::new(conn));

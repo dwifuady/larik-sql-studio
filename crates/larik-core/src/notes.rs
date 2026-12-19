@@ -336,18 +336,14 @@ pub fn resolve_anchor(anchor: &NoteAnchor, text: &str) -> ResolvedNoteAnchor {
 
     if anchor.start <= text.len() && text.is_char_boundary(anchor.start) {
         let rest = &text[anchor.start..];
-        let expected_quote = if anchor.length < anchor.quote.len()
-            && anchor.quote.is_char_boundary(anchor.length)
-        {
-            &anchor.quote[..anchor.length]
-        } else {
-            anchor.quote.as_str()
-        };
+        let expected_quote =
+            if anchor.length < anchor.quote.len() && anchor.quote.is_char_boundary(anchor.length) {
+                &anchor.quote[..anchor.length]
+            } else {
+                anchor.quote.as_str()
+            };
         if rest.starts_with(expected_quote) {
-            let resolved_len = anchor
-                .length
-                .max(expected_quote.len())
-                .min(rest.len());
+            let resolved_len = anchor.length.max(expected_quote.len()).min(rest.len());
             let resolved_len = ceil_char_boundary(rest, resolved_len);
             return ResolvedNoteAnchor {
                 start: anchor.start,
@@ -504,9 +500,7 @@ pub fn edited_label(updated_at: &str, now: DateTime<Utc>) -> String {
     } else if age < Duration::days(30) {
         format!("{}d ago", age.num_days().max(1))
     } else {
-        utc.with_timezone(&Local)
-            .format("%b %-d, %Y")
-            .to_string()
+        utc.with_timezone(&Local).format("%b %-d, %Y").to_string()
     }
 }
 
@@ -592,7 +586,10 @@ mod tests {
         let doc = "SELECT 'héllo 🚀' AS greeting;\nSELECT '日本語';";
         let start = doc.find("SELECT '日").unwrap();
         let anchor = capture_anchor(doc, start, doc.len() - start);
-        assert_eq!(resolve_anchor(&anchor, doc).state, NoteAnchorState::Anchored);
+        assert_eq!(
+            resolve_anchor(&anchor, doc).state,
+            NoteAnchorState::Anchored
+        );
 
         let edited = format!("-- café\n{doc}");
         let (rebased, _) = rebase_anchor(&anchor, doc, &edited);

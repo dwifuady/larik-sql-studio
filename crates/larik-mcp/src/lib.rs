@@ -145,7 +145,10 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].actor, run_actor::AGENT);
         assert_eq!(runs[0].status, run_status::OK);
-        assert_eq!(runs[0].description.as_deref(), Some("Inspect top customers"));
+        assert_eq!(
+            runs[0].description.as_deref(),
+            Some("Inspect top customers")
+        );
         assert_eq!(runs[0].reference.as_deref(), Some("PROJ-42"));
 
         let (is_err, msg) = call(
@@ -285,8 +288,14 @@ mod tests {
         server_task.await.unwrap();
 
         let logs = ctx.store.get_mcp_log(10);
-        assert!(logs.iter().any(|l| l.tool == "run_query" && l.status == mcp_log_status::OK));
-        assert!(logs.iter().any(|l| l.tool == "open_in_studio" && l.status == mcp_log_status::OK));
+        assert!(
+            logs.iter()
+                .any(|l| l.tool == "run_query" && l.status == mcp_log_status::OK)
+        );
+        assert!(
+            logs.iter()
+                .any(|l| l.tool == "open_in_studio" && l.status == mcp_log_status::OK)
+        );
 
         assert_eq!(ctx.store.sweep_mcp_approvals(), 0);
         let _ = mcp_approval_status::APPROVED;

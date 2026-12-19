@@ -22,8 +22,9 @@ pub fn decode_legacy_keyring_blob(bytes: &[u8]) -> anyhow::Result<String> {
             return Ok(decoded.trim_end_matches('\0').to_string());
         }
     }
-    String::from_utf8(bytes.to_vec())
-        .map_err(|e| anyhow::anyhow!("Legacy credential blob is neither valid UTF-16LE nor UTF-8: {e}"))
+    String::from_utf8(bytes.to_vec()).map_err(|e| {
+        anyhow::anyhow!("Legacy credential blob is neither valid UTF-16LE nor UTF-8: {e}")
+    })
 }
 
 pub trait SecretBackend: Send + Sync {
@@ -81,11 +82,8 @@ mod win_impl {
             let bytes = if cred.CredentialBlobSize == 0 || cred.CredentialBlob.is_null() {
                 Vec::new()
             } else {
-                std::slice::from_raw_parts(
-                    cred.CredentialBlob,
-                    cred.CredentialBlobSize as usize,
-                )
-                .to_vec()
+                std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize)
+                    .to_vec()
             };
             CredFree(cred_ptr as *const core::ffi::c_void);
             bytes

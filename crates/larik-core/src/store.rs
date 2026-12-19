@@ -786,10 +786,7 @@ impl StudioStore {
             .spaces
             .into_iter()
             .map(|space| {
-                let access = access_map
-                    .get(&space.id)
-                    .copied()
-                    .unwrap_or(McpAccess::Off);
+                let access = access_map.get(&space.id).copied().unwrap_or(McpAccess::Off);
                 let has_connection = !space.profile.values.is_empty();
                 McpSpaceRecord {
                     id: space.id,
@@ -1167,11 +1164,8 @@ impl StudioStore {
         let Ok(conn) = self.connect() else {
             return false;
         };
-        conn.execute(
-            "DELETE FROM virtual_references WHERE id = ?1",
-            params![id],
-        )
-        .is_ok_and(|deleted| deleted > 0)
+        conn.execute("DELETE FROM virtual_references WHERE id = ?1", params![id])
+            .is_ok_and(|deleted| deleted > 0)
     }
 }
 
@@ -1372,9 +1366,11 @@ mod tests {
 
         let conn = Connection::open(&db).unwrap();
         let raw_payload: String = conn
-            .query_row("SELECT payload FROM studio_snapshot WHERE id = 1", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT payload FROM studio_snapshot WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(!raw_payload.contains("s3cr3t-p@ss-🔑"));
 
@@ -1424,9 +1420,11 @@ mod tests {
 
         let conn = Connection::open(&db).unwrap();
         let raw_payload: String = conn
-            .query_row("SELECT payload FROM studio_snapshot WHERE id = 1", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT payload FROM studio_snapshot WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(!raw_payload.contains("never-in-sqlite"));
         assert!(raw_payload.contains("Fast Tab Switch"));
@@ -1603,7 +1601,10 @@ mod tests {
         let pruned = store.prune_run_log();
         assert_eq!(pruned, 1);
         assert_eq!(store.count_run_log(None), 1);
-        assert_eq!(store.get_run_log(None, 50)[0].space_id.as_deref(), Some("space-1"));
+        assert_eq!(
+            store.get_run_log(None, 50)[0].space_id.as_deref(),
+            Some("space-1")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1697,7 +1698,9 @@ mod tests {
         let n2 = NoteRecord::new(&space_id, &archived_tab_id, crate::notes::tab_note_anchor());
         let orphan = NoteRecord::new(&space_id, "deleted-tab-id", crate::notes::tab_note_anchor());
 
-        store.save_notes_batch(&[n1.clone(), n2.clone(), orphan]).unwrap();
+        store
+            .save_notes_batch(&[n1.clone(), n2.clone(), orphan])
+            .unwrap();
         assert_eq!(store.get_notes_for_tab(&live_tab_id).unwrap().len(), 1);
         assert_eq!(store.get_notes_for_space(&space_id).unwrap().len(), 3);
 
@@ -1718,26 +1721,36 @@ mod tests {
 
         assert_eq!(store.get_notes_for_tab(&live_tab_id).unwrap().len(), 1);
         assert_eq!(store.get_notes_for_tab(&archived_tab_id).unwrap().len(), 1);
-        assert!(store.get_notes_for_tab("deleted-tab-id").unwrap().is_empty());
+        assert!(
+            store
+                .get_notes_for_tab("deleted-tab-id")
+                .unwrap()
+                .is_empty()
+        );
 
-        store.reassign_notes_space(&archived_tab_id, "new-space").unwrap();
+        store
+            .reassign_notes_space(&archived_tab_id, "new-space")
+            .unwrap();
         let reassigned = store.get_notes_for_tab(&archived_tab_id).unwrap();
         assert_eq!(reassigned[0].space_id, "new-space");
 
         store.delete_note(&n1.id).unwrap();
         assert!(store.get_notes_for_tab(&live_tab_id).unwrap().is_empty());
         store.delete_notes_for_tab(&archived_tab_id).unwrap();
-        assert!(store.get_notes_for_tab(&archived_tab_id).unwrap().is_empty());
+        assert!(
+            store
+                .get_notes_for_tab(&archived_tab_id)
+                .unwrap()
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn virtual_references_are_scoped_and_replace_by_source_column() {
-        let dir = std::env::temp_dir().join(format!(
-            "larik_store_virtual_refs_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("larik_store_virtual_refs_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("test.db");
         let store =
@@ -1757,11 +1770,7 @@ mod tests {
             id: "vr-other-db".into(),
             ..reference.clone()
         };
-        assert!(store.save_virtual_reference(
-            "space-1",
-            "OtherDB",
-            &other_db_reference
-        ));
+        assert!(store.save_virtual_reference("space-1", "OtherDB", &other_db_reference));
 
         let loaded = store.load_virtual_references("space-1", "salesdb");
         assert_eq!(loaded, vec![reference.clone()]);
@@ -1783,7 +1792,11 @@ mod tests {
 
         assert!(store.delete_virtual_reference("vr-2"));
         assert!(!store.delete_virtual_reference("vr-2"));
-        assert!(store.load_virtual_references("space-1", "SalesDB").is_empty());
+        assert!(
+            store
+                .load_virtual_references("space-1", "SalesDB")
+                .is_empty()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -560,9 +560,7 @@ impl<'a> Parser<'a> {
         match self.peek() {
             Some(Token::QuotedIdent(_)) => Ok(Some(self.parse_ident()?)),
             Some(Token::Word(w))
-                if !CLAUSE_KEYWORDS
-                    .iter()
-                    .any(|kw| kw.eq_ignore_ascii_case(w)) =>
+                if !CLAUSE_KEYWORDS.iter().any(|kw| kw.eq_ignore_ascii_case(w)) =>
             {
                 Ok(Some(self.parse_ident()?))
             }
@@ -573,7 +571,10 @@ impl<'a> Parser<'a> {
     fn parse_non_negative_int(&mut self, context: &str) -> Result<i64> {
         match self.next() {
             Some(Token::IntLit(n)) if n >= 0 => Ok(n),
-            Some(other) => bail!("Expected non-negative integer for {context}, got '{}'.", other.display()),
+            Some(other) => bail!(
+                "Expected non-negative integer for {context}, got '{}'.",
+                other.display()
+            ),
             None => bail!("Expected non-negative integer for {context}."),
         }
     }
@@ -832,18 +833,22 @@ impl<'a> Parser<'a> {
                             let acc_field = format!("__agg_{idx}");
                             group_stage.insert(acc_field.clone(), Bson::Document(acc_doc));
                             if is_distinct_count {
-                                needs_post_distinct_size.push((out_name.clone(), acc_field.clone()));
+                                needs_post_distinct_size
+                                    .push((out_name.clone(), acc_field.clone()));
                                 project_stage.insert(
                                     out_name.clone(),
                                     doc! { "$size": format!("${acc_field}") },
                                 );
                             } else {
-                                project_stage
-                                    .insert(out_name.clone(), Bson::String(format!("${acc_field}")));
+                                project_stage.insert(
+                                    out_name.clone(),
+                                    Bson::String(format!("${acc_field}")),
+                                );
                             }
                             alias_map.insert(out_name.to_ascii_lowercase(), out_name.clone());
                         } else {
-                            let compiled = compile_agg_expr_with_group(&ctx, expr, &group_key_exprs)?;
+                            let compiled =
+                                compile_agg_expr_with_group(&ctx, expr, &group_key_exprs)?;
                             project_stage.insert(out_name.clone(), compiled);
                             alias_map.insert(out_name.to_ascii_lowercase(), out_name.clone());
                         }
@@ -964,7 +969,9 @@ impl<'a> Parser<'a> {
             self.expect_token(&Token::RParen)?;
         }
         if columns.is_empty() {
-            bail!("INSERT INTO [{collection}] requires an explicit column list: INSERT INTO [{collection}] (col1, col2) VALUES (...).");
+            bail!(
+                "INSERT INTO [{collection}] requires an explicit column list: INSERT INTO [{collection}] (col1, col2) VALUES (...)."
+            );
         }
 
         self.expect_kw("VALUES")?;
@@ -1175,7 +1182,10 @@ impl<'a> Parser<'a> {
         if self.eat_kw("LIKE") {
             let pattern = match self.next() {
                 Some(Token::StringLit(s)) => s,
-                Some(other) => bail!("Expected string pattern after LIKE, got '{}'.", other.display()),
+                Some(other) => bail!(
+                    "Expected string pattern after LIKE, got '{}'.",
+                    other.display()
+                ),
                 None => bail!("Expected string pattern after LIKE."),
             };
             return Ok(Expr::Like {
@@ -1257,7 +1267,9 @@ impl<'a> Parser<'a> {
             self.pos += 1;
             let inner = self.parse_unary()?;
             match inner {
-                Expr::Literal(Bson::Int32(n)) => return Ok(Expr::Literal(Bson::Int64(-(n as i64)))),
+                Expr::Literal(Bson::Int32(n)) => {
+                    return Ok(Expr::Literal(Bson::Int64(-(n as i64))));
+                }
                 Expr::Literal(Bson::Int64(n)) => return Ok(Expr::Literal(Bson::Int64(-n))),
                 Expr::Literal(Bson::Double(f)) => return Ok(Expr::Literal(Bson::Double(-f))),
                 other => return Ok(Expr::UnaryNeg(Box::new(other))),
@@ -1455,11 +1467,7 @@ fn resolve_join_fields(
     }
 }
 
-fn coerce_value_for_field(
-    field_types: &HashMap<String, String>,
-    field: &str,
-    value: Bson,
-) -> Bson {
+fn coerce_value_for_field(field_types: &HashMap<String, String>, field: &str, value: Bson) -> Bson {
     let Bson::String(ref s) = value else {
         return value;
     };
@@ -1952,19 +1960,25 @@ fn compile_scalar_function(ctx: &CompileCtx<'_>, name: &str, args: &[Expr]) -> R
             if compiled.len() != 1 {
                 bail!("TRIM() expects 1 argument.");
             }
-            Ok(Bson::Document(doc! { "$trim": { "input": compiled.remove(0) } }))
+            Ok(Bson::Document(
+                doc! { "$trim": { "input": compiled.remove(0) } },
+            ))
         }
         "LTRIM" => {
             if compiled.len() != 1 {
                 bail!("LTRIM() expects 1 argument.");
             }
-            Ok(Bson::Document(doc! { "$ltrim": { "input": compiled.remove(0) } }))
+            Ok(Bson::Document(
+                doc! { "$ltrim": { "input": compiled.remove(0) } },
+            ))
         }
         "RTRIM" => {
             if compiled.len() != 1 {
                 bail!("RTRIM() expects 1 argument.");
             }
-            Ok(Bson::Document(doc! { "$rtrim": { "input": compiled.remove(0) } }))
+            Ok(Bson::Document(
+                doc! { "$rtrim": { "input": compiled.remove(0) } },
+            ))
         }
         "ROUND" => {
             if compiled.is_empty() || compiled.len() > 2 {
@@ -2047,9 +2061,7 @@ fn expr_contains_aggregate(expr: &Expr) -> bool {
             branches
                 .iter()
                 .any(|(c, v)| expr_contains_aggregate(c) || expr_contains_aggregate(v))
-                || else_expr
-                    .as_deref()
-                    .is_some_and(expr_contains_aggregate)
+                || else_expr.as_deref().is_some_and(expr_contains_aggregate)
         }
         Expr::Literal(_) | Expr::Column(_) => false,
     }
@@ -2163,7 +2175,10 @@ fn rewrite_having_expr(expr: &Expr, select_items: &[SelectItem]) -> Expr {
 
 fn default_expr_name(expr: &Expr, index: usize) -> String {
     match expr {
-        Expr::Column(parts) => parts.last().cloned().unwrap_or_else(|| format!("col_{index}")),
+        Expr::Column(parts) => parts
+            .last()
+            .cloned()
+            .unwrap_or_else(|| format!("col_{index}")),
         Expr::Call { name, star, .. } => {
             if *star {
                 format!("{}_all", name.to_ascii_lowercase())
@@ -2327,10 +2342,9 @@ mod tests {
             _ => panic!("expected Insert"),
         }
 
-        let upd = TSqlMongoCompiler::compile(
-            "UPDATE [users] SET [status] = 'active' WHERE [age] > 18",
-        )
-        .unwrap();
+        let upd =
+            TSqlMongoCompiler::compile("UPDATE [users] SET [status] = 'active' WHERE [age] > 18")
+                .unwrap();
         assert!(matches!(upd, MongoCommand::Update { .. }));
 
         let del_blanket = TSqlMongoCompiler::compile("DELETE FROM [users]").unwrap();

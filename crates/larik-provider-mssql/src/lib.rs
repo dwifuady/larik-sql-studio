@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow};
 use async_trait::async_trait;
-use chrono::{DateTime as ChronoDateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{
+    DateTime as ChronoDateTime, Duration as ChronoDuration, FixedOffset, NaiveDate, NaiveDateTime,
+    NaiveTime,
+};
 use futures_util::TryStreamExt;
 use larik_data::read_only_sql::{ReadOnlyStatementPolicy, TSqlReadOnlyPolicy};
 use larik_data::sql_language::SqlLanguage;
@@ -93,7 +96,9 @@ static MSSQL_SETTINGS: &[ProviderSetting] = &[
         required: false,
         default_value: Some("false"),
         placeholder: None,
-        hint: Some("Local targets are trusted automatically; enable only for dev/self-signed remote servers."),
+        hint: Some(
+            "Local targets are trusted automatically; enable only for dev/self-signed remote servers.",
+        ),
         is_advanced: true,
     },
     ProviderSetting {
@@ -287,7 +292,9 @@ impl DatabaseConnection for SqlServerConnection {
         match result {
             Ok(Ok(mut client)) => {
                 if let Ok(stream) = client
-                    .simple_query("SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), DB_NAME()")
+                    .simple_query(
+                        "SELECT CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), DB_NAME()",
+                    )
                     .await
                 {
                     if let Ok(Some(row)) = stream.into_row().await {
@@ -602,7 +609,8 @@ impl DatabaseConnection for SqlServerConnection {
                 .as_mut()
                 .ok_or_else(|| anyhow!("Not connected to SQL Server."))?;
 
-            match execute_single_batch(client, &batch.text, max_rows, active_db.clone(), started).await
+            match execute_single_batch(client, &batch.text, max_rows, active_db.clone(), started)
+                .await
             {
                 Ok(mut batch_results) => {
                     if !read_only && batch.text.to_ascii_uppercase().contains("USE ") {
@@ -675,11 +683,7 @@ impl DatabaseConnection for SqlServerConnection {
             .flatten()
     }
 
-    async fn execute_dml(
-        &mut self,
-        sql: &str,
-        database: Option<&str>,
-    ) -> anyhow::Result<u64> {
+    async fn execute_dml(&mut self, sql: &str, database: Option<&str>) -> anyhow::Result<u64> {
         self.ensure_database(database).await?;
         let client = self
             .client
@@ -969,9 +973,9 @@ async fn connect_tiberius(
     }
 
     let tcp = if instance_name.is_some() && explicit_port.is_none() {
-        TcpStream::connect_named(&config)
-            .await
-            .with_context(|| format!("Could not connect to named SQL Server instance '{server_raw}'"))?
+        TcpStream::connect_named(&config).await.with_context(|| {
+            format!("Could not connect to named SQL Server instance '{server_raw}'")
+        })?
     } else {
         TcpStream::connect(config.get_addr())
             .await
@@ -1104,7 +1108,9 @@ mod tests {
 
     #[test]
     fn formats_all_sql_server_temporal_column_types() {
-        use chrono::{DateTime as ChronoDateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime};
+        use chrono::{
+            DateTime as ChronoDateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime,
+        };
         use tiberius::{ColumnData, IntoSql, time as tds_time};
 
         use super::format_column_data;
@@ -1116,19 +1122,23 @@ mod tests {
         );
 
         assert_eq!(
-            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 0)))).as_deref(),
+            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 0))))
+                .as_deref(),
             Some("1900-01-01 00:00:00")
         );
         assert_eq!(
-            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 1)))).as_deref(),
+            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 1))))
+                .as_deref(),
             Some("1900-01-01 00:00:00.003")
         );
         assert_eq!(
-            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 2)))).as_deref(),
+            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(0, 2))))
+                .as_deref(),
             Some("1900-01-01 00:00:00.007")
         );
         assert_eq!(
-            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(-1, 0)))).as_deref(),
+            format_column_data(ColumnData::DateTime(Some(tds_time::DateTime::new(-1, 0))))
+                .as_deref(),
             Some("1899-12-31 00:00:00")
         );
 

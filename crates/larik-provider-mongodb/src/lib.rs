@@ -18,9 +18,9 @@ use larik_data::{
     DatabaseProvider, EditorLanguage, ProviderSetting, ProviderSettingKind, QueryExecutionOptions,
     QueryResult, TableKind, TableSchema,
 };
+use mongodb::Client;
 use mongodb::bson::{Bson, Document, doc};
 use mongodb::options::{ClientOptions, Credential, ServerAddress};
-use mongodb::Client;
 
 use crate::commands::MongoCommand;
 use crate::compiler::{TSqlMongoCompiler, pipeline_has_write_stage};
@@ -391,7 +391,9 @@ impl MongoConnection {
         let timeout = self.connect_timeout();
         let mut options = if let Some(uri) = self.profile.get_non_empty("connectionString") {
             if !uri.starts_with("mongodb://") && !uri.starts_with("mongodb+srv://") {
-                bail!("MongoDB connection string must start with 'mongodb://' or 'mongodb+srv://'.");
+                bail!(
+                    "MongoDB connection string must start with 'mongodb://' or 'mongodb+srv://'."
+                );
             }
             let mut opts = ClientOptions::parse(uri)
                 .await
@@ -403,10 +405,7 @@ impl MongoConnection {
                 .get("password")
                 .filter(|p| !p.is_empty())
                 .map(str::to_string);
-            let profile_auth_source = self
-                .profile
-                .get_non_empty("authSource")
-                .map(str::to_string);
+            let profile_auth_source = self.profile.get_non_empty("authSource").map(str::to_string);
 
             match opts.credential.as_mut() {
                 Some(cred) => {
@@ -492,7 +491,10 @@ impl MongoConnection {
 
     fn cached_field_types(&self, database: &str, collection: &str) -> HashMap<String, String> {
         self.field_types_cache
-            .get(&(database.to_ascii_lowercase(), collection.to_ascii_lowercase()))
+            .get(&(
+                database.to_ascii_lowercase(),
+                collection.to_ascii_lowercase(),
+            ))
             .cloned()
             .unwrap_or_default()
     }
@@ -590,10 +592,7 @@ impl DatabaseConnection for MongoConnection {
         }
 
         let version = match ping_db.run_command(doc! { "buildInfo": 1 }).await {
-            Ok(info) => info
-                .get_str("version")
-                .ok()
-                .map(|v| format!("MongoDB {v}")),
+            Ok(info) => info.get_str("version").ok().map(|v| format!("MongoDB {v}")),
             Err(_) => None,
         };
         self.server_version = version;
@@ -613,16 +612,14 @@ impl DatabaseConnection for MongoConnection {
         let client = self.require_client()?;
         match client.list_database_names().await {
             Ok(names) if !names.is_empty() => {
-                let mut dbs: Vec<DatabaseInfo> = names
-                    .into_iter()
-                    .map(DatabaseInfo::accessible)
-                    .collect();
+                let mut dbs: Vec<DatabaseInfo> =
+                    names.into_iter().map(DatabaseInfo::accessible).collect();
                 DatabaseInfo::sort_display_order(&mut dbs);
                 Ok(dbs)
             }
-            Ok(_) | Err(_) => {
-                Ok(vec![DatabaseInfo::accessible(self.default_database.clone())])
-            }
+            Ok(_) | Err(_) => Ok(vec![DatabaseInfo::accessible(
+                self.default_database.clone(),
+            )]),
         }
     }
 
@@ -656,10 +653,8 @@ impl DatabaseConnection for MongoConnection {
                 fields.insert("_id".to_string(), "objectId".to_string());
             }
 
-            let cache_map: HashMap<String, String> = fields
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
+            let cache_map: HashMap<String, String> =
+                fields.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             self.field_types_cache.insert(
                 (db_name.to_ascii_lowercase(), coll_name.to_ascii_lowercase()),
                 cache_map,
@@ -774,22 +769,21 @@ impl DatabaseConnection for MongoConnection {
                         .map(|c| self.cached_field_types(&active_db, &c))
                         .unwrap_or_default();
 
-                    let cmd = match TSqlMongoCompiler::compile_with_field_types(
-                        &stmt_text,
-                        &field_types,
-                    ) {
-                        Ok(c) => c,
-                        Err(err) => {
-                            let mut r = QueryResult::error(
-                                err.to_string(),
-                                start.elapsed(),
-                                Some(active_db.clone()),
-                            );
-                            r.statement = Some(stmt_text);
-                            results.push(r);
-                            break;
-                        }
-                    };
+                    let cmd =
+                        match TSqlMongoCompiler::compile_with_field_types(&stmt_text, &field_types)
+                        {
+                            Ok(c) => c,
+                            Err(err) => {
+                                let mut r = QueryResult::error(
+                                    err.to_string(),
+                                    start.elapsed(),
+                                    Some(active_db.clone()),
+                                );
+                                r.statement = Some(stmt_text);
+                                results.push(r);
+                                break;
+                            }
+                        };
 
                     if let MongoCommand::Use { database: next_db } = cmd {
                         active_db = next_db.clone();
@@ -1049,7 +1043,10 @@ mod tests {
         assert_eq!(provider.display_name(), "MongoDB");
         assert_eq!(provider.dialect(), "mongodb");
         assert!(provider.read_only_policy().is_some());
-        assert_eq!(provider.password_keys(), vec!["connectionString", "password"]);
+        assert_eq!(
+            provider.password_keys(),
+            vec!["connectionString", "password"]
+        );
 
         let keys: Vec<&str> = provider.settings().iter().map(|s| s.key).collect();
         assert_eq!(
@@ -1089,7 +1086,10 @@ mod tests {
         assert_eq!(provider.describe_identity(&p1).as_deref(), Some("alice"));
 
         let mut p2 = provider.default_profile();
-        p2.set("connectionString", "mongodb://bob:secret@db.internal:27018/analytics");
+        p2.set(
+            "connectionString",
+            "mongodb://bob:secret@db.internal:27018/analytics",
+        );
         assert_eq!(
             provider.describe_endpoint(&p2).as_deref(),
             Some("MongoDB · db.internal:27018")
@@ -1100,7 +1100,10 @@ mod tests {
     #[test]
     fn host_field_rejects_uri_without_echoing_secret() {
         let mut p = ConnectionProfile::new("mongodb");
-        p.set("host", "mongodb+srv://admin:topsecret@cluster.example.net/db");
+        p.set(
+            "host",
+            "mongodb+srv://admin:topsecret@cluster.example.net/db",
+        );
         let err = parse_host_and_port(&p).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("Connection string"));
@@ -1109,8 +1112,9 @@ mod tests {
 
     #[test]
     fn uri_summary_extracts_default_database() {
-        let s = parse_mongo_uri_summary("mongodb+srv://u:p@cluster.mongodb.net/inventory?w=majority")
-            .unwrap();
+        let s =
+            parse_mongo_uri_summary("mongodb+srv://u:p@cluster.mongodb.net/inventory?w=majority")
+                .unwrap();
         assert!(s.is_srv);
         assert_eq!(s.host_display, "cluster.mongodb.net");
         assert_eq!(s.username.as_deref(), Some("u"));

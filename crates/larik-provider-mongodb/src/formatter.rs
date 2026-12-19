@@ -4,7 +4,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::spec::BinarySubtype;
-use mongodb::bson::{Binary, Bson, DateTime as BsonDateTime, Decimal128, Document, Regex, Timestamp};
+use mongodb::bson::{
+    Binary, Bson, DateTime as BsonDateTime, Decimal128, Document, Regex, Timestamp,
+};
 use serde_json::{Map as JsonMap, Number as JsonNumber, Value as JsonValue};
 use uuid::Uuid;
 
@@ -89,7 +91,9 @@ pub fn bson_to_friendly_json(value: &Bson) -> JsonValue {
         Bson::ObjectId(oid) => JsonValue::String(oid.to_hex()),
         Bson::DateTime(dt) => JsonValue::String(format_bson_datetime(*dt)),
         Bson::Binary(bin) => JsonValue::String(format_binary(bin)),
-        Bson::Timestamp(ts) => JsonValue::String(format!("Timestamp({}, {})", ts.time, ts.increment)),
+        Bson::Timestamp(ts) => {
+            JsonValue::String(format!("Timestamp({}, {})", ts.time, ts.increment))
+        }
         Bson::RegularExpression(re) => JsonValue::String(format!("/{}/{}", re.pattern, re.options)),
         Bson::JavaScriptCode(code) => JsonValue::String(code.clone()),
         Bson::JavaScriptCodeWithScope(cws) => JsonValue::String(cws.code.clone()),
@@ -161,8 +165,8 @@ pub fn parse_date_string(raw: &str) -> Result<BsonDateTime> {
 }
 
 pub fn parse_uuid_bson(raw: &str) -> Result<Bson> {
-    let uuid = Uuid::parse_str(raw.trim())
-        .with_context(|| format!("Invalid UUID literal '{raw}'."))?;
+    let uuid =
+        Uuid::parse_str(raw.trim()).with_context(|| format!("Invalid UUID literal '{raw}'."))?;
     Ok(Bson::Binary(Binary {
         subtype: BinarySubtype::Uuid,
         bytes: uuid.as_bytes().to_vec(),
@@ -387,10 +391,7 @@ impl<'a> MongoshParser<'a> {
             }
         }
         if self.pos == start {
-            bail!(
-                "Expected object key near '{}'.",
-                self.peek_snippet()
-            );
+            bail!("Expected object key near '{}'.", self.peek_snippet());
         }
         Ok(self.src[start..self.pos].to_string())
     }
@@ -543,10 +544,7 @@ impl<'a> MongoshParser<'a> {
             word = self.parse_ident();
         }
         if word.is_empty() {
-            bail!(
-                "Unexpected token near '{}'.",
-                self.peek_snippet()
-            );
+            bail!("Unexpected token near '{}'.", self.peek_snippet());
         }
 
         match word.as_str() {
@@ -709,10 +707,7 @@ fn convert_extended_json_doc(doc: Document) -> Result<Bson> {
         }
         if let Some(Bson::Document(re_doc)) = doc.get("$regularExpression") {
             if let Some(Bson::String(pattern)) = re_doc.get("pattern") {
-                let options = re_doc
-                    .get_str("options")
-                    .unwrap_or_default()
-                    .to_string();
+                let options = re_doc.get_str("options").unwrap_or_default().to_string();
                 return Ok(Bson::RegularExpression(Regex {
                     pattern: pattern.clone(),
                     options,
@@ -783,7 +778,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(doc.get_str("status").unwrap(), "paid");
-        assert_eq!(doc.get_document("count").unwrap().get_i32("$gte").unwrap(), 5);
+        assert_eq!(
+            doc.get_document("count").unwrap().get_i32("$gte").unwrap(),
+            5
+        );
         assert_eq!(
             doc.get_object_id("id").unwrap().to_hex(),
             "507f1f77bcf86cd799439011"

@@ -25,30 +25,12 @@ use gpui_kit::{
     ElementId, Entity, FocusHandle, Focusable, Hsla, Image, ImageFormat, InteractiveElement as _,
     IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _,
     Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, TouchPhase,
-    Window, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowOptions, div, px,
-    rgb, size, transparent_black,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowOptions, div, px, rgb, size,
+    transparent_black,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../assets/app_icon.png");
-const FOOTER_MAX_WORKSPACES: usize = 4;
-const ARC_RAIL_WIDTH: f32 = 248.0;
-const ARC_FRAME_INSET: f32 = 8.0;
-const ARC_CANVAS_RADIUS: f32 = 12.0;
-const RAIL_PEEK_OPEN_DELAY_MS: u64 = 110;
-const RAIL_PEEK_CLOSE_DELAY_MS: u64 = 160;
-const RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS: u64 = 280;
-const RAIL_PEEK_OPEN_ANIM_MS: u64 = 135;
-const RAIL_PEEK_CLOSE_ANIM_MS: u64 = 100;
-const RAIL_PEEK_TRIGGER_WIDTH: f32 = 10.0;
-const RAIL_OVERLAY_INSET: f32 = 8.0;
-const RAIL_OVERLAY_RADIUS: f32 = 12.0;
-const RAIL_PEEK_OPEN_FROM_X: f32 = -20.0;
-const RAIL_PEEK_CLOSE_TO_X: f32 = -16.0;
-const SPACE_SWIPE_THRESHOLD_PX: f32 = 48.0;
-const SPACE_SWIPE_IDLE_RESET_MS: u64 = 180;
-const SPACE_SWIPE_COOLDOWN_MS: u64 = 380;
-const SPACE_SWIPE_LINE_PX: f32 = 28.0;
 const EDITOR_SYNC_DEBOUNCE_MS: u64 = 450;
 
 pub(crate) struct EditorCursorPositionView {
@@ -95,309 +77,6 @@ pub(crate) fn rope_equals_str(rope: &Rope, expected: &str) -> bool {
         rest = &rest[chunk.len()..];
     }
     rest.is_empty()
-}
-
-#[derive(Debug, Default)]
-struct SpaceSwipeGesture {
-    accum_x: f32,
-    last_event_at: Option<Instant>,
-    cooldown_until: Option<Instant>,
-}
-
-impl SpaceSwipeGesture {
-    fn on_scroll(&mut self, dx_px: f32, dy_px: f32, phase: TouchPhase, now: Instant) -> Option<isize> {
-        if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-            self.accum_x = 0.0;
-            return None;
-        }
-        if self.cooldown_until.is_some_and(|until| now < until) {
-            self.accum_x = 0.0;
-            return None;
-        }
-        if self
-            .last_event_at
-            .is_some_and(|prev| now.saturating_duration_since(prev) > Duration::from_millis(SPACE_SWIPE_IDLE_RESET_MS))
-        {
-            self.accum_x = 0.0;
-        }
-        self.last_event_at = Some(now);
-
-        if dx_px.abs() < 0.5 || dx_px.abs() <= dy_px.abs() * 1.25 {
-            return None;
-        }
-        if self.accum_x != 0.0 && self.accum_x.signum() != dx_px.signum() {
-            self.accum_x = 0.0;
-        }
-        self.accum_x += dx_px;
-
-        if self.accum_x <= -SPACE_SWIPE_THRESHOLD_PX {
-            self.accum_x = 0.0;
-            self.cooldown_until = Some(now + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS));
-            Some(1)
-        } else if self.accum_x >= SPACE_SWIPE_THRESHOLD_PX {
-            self.accum_x = 0.0;
-            self.cooldown_until = Some(now + Duration::from_millis(SPACE_SWIPE_COOLDOWN_MS));
-            Some(-1)
-        } else {
-            None
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum RailPeekPhase {
-    #[default]
-    Hidden,
-    Open,
-    Closing,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RailPeekEffect {
-    None,
-    OpenNow,
-    ScheduleOpen(u64),
-    ScheduleClose(u64),
-}
-
-#[derive(Debug, Clone)]
-struct RailPeekState {
-    phase: RailPeekPhase,
-    pointer_over_trigger: bool,
-    pointer_over_rail: bool,
-    suppress_until: Option<Instant>,
-    open_timer_gen: u64,
-    open_timer_active: bool,
-    close_timer_gen: u64,
-    close_timer_active: bool,
-    anim_gen: u64,
-    anim_from_x: f32,
-    anim_from_opacity: f32,
-    last_x: f32,
-    last_opacity: f32,
-    was_held: bool,
-}
-
-impl Default for RailPeekState {
-    fn default() -> Self {
-        Self {
-            phase: RailPeekPhase::Hidden,
-            pointer_over_trigger: false,
-            pointer_over_rail: false,
-            suppress_until: None,
-            open_timer_gen: 0,
-            open_timer_active: false,
-            close_timer_gen: 0,
-            close_timer_active: false,
-            anim_gen: 0,
-            anim_from_x: RAIL_PEEK_OPEN_FROM_X,
-            anim_from_opacity: 0.0,
-            last_x: RAIL_PEEK_OPEN_FROM_X,
-            last_opacity: 0.0,
-            was_held: false,
-        }
-    }
-}
-
-impl RailPeekState {
-    fn is_visible(&self) -> bool {
-        self.phase != RailPeekPhase::Hidden
-    }
-
-    fn is_open(&self) -> bool {
-        self.phase == RailPeekPhase::Open
-    }
-
-    fn cancel_open_timer(&mut self) {
-        if self.open_timer_active {
-            self.open_timer_active = false;
-            self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
-        }
-    }
-
-    fn cancel_close_timer(&mut self) {
-        if self.close_timer_active {
-            self.close_timer_active = false;
-            self.close_timer_gen = self.close_timer_gen.wrapping_add(1);
-        }
-    }
-
-    fn reset_for_docked(&mut self) {
-        self.cancel_open_timer();
-        self.cancel_close_timer();
-        self.phase = RailPeekPhase::Hidden;
-        self.pointer_over_trigger = false;
-        self.pointer_over_rail = false;
-        self.suppress_until = None;
-        self.last_x = RAIL_PEEK_OPEN_FROM_X;
-        self.last_opacity = 0.0;
-        self.was_held = false;
-    }
-
-    fn on_rail_hidden(&mut self, now: Instant) {
-        self.reset_for_docked();
-        self.suppress_until = Some(now + Duration::from_millis(RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS));
-    }
-
-    fn is_suppressed(&self, now: Instant) -> bool {
-        self.suppress_until.is_some_and(|until| now < until)
-    }
-
-    fn on_trigger_enter(&mut self, can_peek: bool, now: Instant) -> RailPeekEffect {
-        self.pointer_over_trigger = true;
-        self.cancel_close_timer();
-        if !can_peek || self.phase == RailPeekPhase::Open {
-            return RailPeekEffect::None;
-        }
-        if self.phase == RailPeekPhase::Closing {
-            return RailPeekEffect::OpenNow;
-        }
-        if self.is_suppressed(now) {
-            return RailPeekEffect::None;
-        }
-        self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
-        self.open_timer_active = true;
-        RailPeekEffect::ScheduleOpen(self.open_timer_gen)
-    }
-
-    fn on_trigger_move(&mut self, can_peek: bool, now: Instant) -> RailPeekEffect {
-        self.pointer_over_trigger = true;
-        self.cancel_close_timer();
-        if !can_peek || self.phase == RailPeekPhase::Open || self.open_timer_active {
-            return RailPeekEffect::None;
-        }
-        if self.phase == RailPeekPhase::Closing {
-            return RailPeekEffect::OpenNow;
-        }
-        if self.is_suppressed(now) {
-            return RailPeekEffect::None;
-        }
-        self.open_timer_gen = self.open_timer_gen.wrapping_add(1);
-        self.open_timer_active = true;
-        RailPeekEffect::ScheduleOpen(self.open_timer_gen)
-    }
-
-    fn on_trigger_exit(&mut self, held: bool) -> RailPeekEffect {
-        self.pointer_over_trigger = false;
-        self.cancel_open_timer();
-        self.schedule_close_if_outside(held)
-    }
-
-    fn on_rail_enter(&mut self, can_peek: bool) -> RailPeekEffect {
-        self.pointer_over_rail = true;
-        self.cancel_close_timer();
-        if self.phase == RailPeekPhase::Closing && can_peek {
-            return RailPeekEffect::OpenNow;
-        }
-        RailPeekEffect::None
-    }
-
-    fn on_rail_move(&mut self) {
-        if !self.pointer_over_rail {
-            self.pointer_over_rail = true;
-            self.cancel_close_timer();
-        }
-    }
-
-    fn on_rail_exit(&mut self, held: bool) -> RailPeekEffect {
-        self.pointer_over_rail = false;
-        self.schedule_close_if_outside(held)
-    }
-
-    fn schedule_close_if_outside(&mut self, held: bool) -> RailPeekEffect {
-        if self.phase != RailPeekPhase::Open
-            || self.pointer_over_rail
-            || self.pointer_over_trigger
-            || held
-        {
-            return RailPeekEffect::None;
-        }
-        self.close_timer_gen = self.close_timer_gen.wrapping_add(1);
-        self.close_timer_active = true;
-        RailPeekEffect::ScheduleClose(self.close_timer_gen)
-    }
-
-    fn on_open_timer_fired(&mut self, token: u64, can_peek: bool) -> bool {
-        if !self.open_timer_active || self.open_timer_gen != token {
-            return false;
-        }
-        self.open_timer_active = false;
-        self.pointer_over_trigger && can_peek && self.phase != RailPeekPhase::Open
-    }
-
-    fn on_close_timer_fired(&mut self, token: u64, held: bool) -> bool {
-        if !self.close_timer_active || self.close_timer_gen != token {
-            return false;
-        }
-        self.close_timer_active = false;
-        self.phase == RailPeekPhase::Open
-            && !self.pointer_over_rail
-            && !self.pointer_over_trigger
-            && !held
-    }
-
-    fn open(&mut self) -> bool {
-        self.cancel_open_timer();
-        self.cancel_close_timer();
-        let was_visible = self.phase != RailPeekPhase::Hidden;
-        self.anim_from_x = if was_visible {
-            self.last_x
-        } else {
-            RAIL_PEEK_OPEN_FROM_X
-        };
-        self.anim_from_opacity = if was_visible { self.last_opacity } else { 0.0 };
-        self.last_x = self.anim_from_x;
-        self.last_opacity = self.anim_from_opacity;
-        self.anim_gen = self.anim_gen.wrapping_add(1);
-        let changed = self.phase != RailPeekPhase::Open;
-        self.phase = RailPeekPhase::Open;
-        changed || was_visible
-    }
-
-    fn dismiss(&mut self, immediate: bool) -> bool {
-        self.cancel_open_timer();
-        self.cancel_close_timer();
-        match self.phase {
-            RailPeekPhase::Hidden => false,
-            RailPeekPhase::Closing => {
-                if immediate {
-                    self.finish_close();
-                    true
-                } else {
-                    false
-                }
-            }
-            RailPeekPhase::Open => {
-                if immediate {
-                    self.finish_close();
-                } else {
-                    self.anim_from_x = self.last_x;
-                    self.anim_from_opacity = self.last_opacity;
-                    self.anim_gen = self.anim_gen.wrapping_add(1);
-                    self.phase = RailPeekPhase::Closing;
-                }
-                true
-            }
-        }
-    }
-
-    fn finish_close(&mut self) {
-        self.phase = RailPeekPhase::Hidden;
-        self.pointer_over_trigger = false;
-        self.pointer_over_rail = false;
-        self.last_x = RAIL_PEEK_OPEN_FROM_X;
-        self.last_opacity = 0.0;
-        self.was_held = false;
-    }
-}
-
-fn footer_space_window(total: usize, offset: usize) -> (usize, usize) {
-    if total <= FOOTER_MAX_WORKSPACES {
-        return (0, total);
-    }
-    let max_start = total - FOOTER_MAX_WORKSPACES;
-    let start = offset.min(max_start);
-    (start, start + FOOTER_MAX_WORKSPACES)
 }
 
 #[cfg(test)]
@@ -525,11 +204,6 @@ use crate::grid_autoscroll::{
 use crate::history_page::{HistoryPageState, HistorySegment, render_history_page};
 use crate::mcp_bridge::{McpBridgeCommand, start_mcp_pipe_server};
 use crate::mcp_page::{AgentClientKind, PendingMcpApproval, render_mcp_approval_modal};
-use crate::motion::{
-    DRAWER_ENTER_MS, SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_HOVER_DB_MS,
-    TAB_SWITCH_MS, animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
-    apply_animation_preference, is_animating, sample_oneshot, sample_oneshot_ease_in,
-};
 use crate::notes_ui::{
     DeletedNoteUndo, NoteEditorPopupState, NoteEntry, NoteScope, anchor_line_range,
     compute_editor_markers, render_editor_note_overlays, render_note_editor_popover,
@@ -545,8 +219,19 @@ use crate::schema_explorer::{
 use crate::settings_page::{SettingsPageState, SettingsSection, render_settings_page};
 use crate::snippets_page::SnippetsPageState;
 use crate::theme::{ArcSpaceTheme, StudioPalette, apply_larik_theme, parse_hex_color};
-use crate::update_banner::{UpdateState, render_update_banner};
-use crate::window_title_bar::{
+use crate::update_banner::{UpdateState, new_update_state, render_update_banner};
+use studio_shell::motion::{
+    SECTION_ENTER_MS, SPACE_SWITCH_MS, TAB_ENTER_MS, TAB_HOVER_DB_MS, TAB_SWITCH_MS,
+    animate_drawer_enter, animate_page_enter, animate_positioned_card_enter,
+    apply_animation_preference, is_animating, sample_oneshot,
+};
+use studio_shell::rail::{
+    ARC_CANVAS_RADIUS, ARC_FRAME_INSET, ARC_RAIL_WIDTH, FOOTER_MAX_WORKSPACES, RAIL_OVERLAY_INSET,
+    RAIL_PEEK_CLOSE_DELAY_MS, RAIL_PEEK_OPEN_DELAY_MS, RailPeekEffect, RailPeekRender,
+    RailPeekState, SpaceSwipeGesture, footer_space_window, render_rail_container,
+    render_rail_peek_trigger,
+};
+use studio_shell::window::{
     ARC_COLLAPSED_CHROME_HEIGHT, render_app_title_bar, render_arc_studio_top_chrome,
 };
 
@@ -614,8 +299,16 @@ pub fn bind_studio_keys(cx: &mut App) {
         KeyBinding::new("down", DbPaletteDown, Some("DbPalette")),
         KeyBinding::new("enter", DbPaletteConfirm, Some("DbPalette")),
         KeyBinding::new("tab", PaletteCycleScope, Some("DbPalette")),
-        KeyBinding::new("tab", AcceptCompletionOrIndent, Some("Input && mode == editor")),
-        KeyBinding::new("ctrl-space", ShowCompletions, Some("Input && mode == editor")),
+        KeyBinding::new(
+            "tab",
+            AcceptCompletionOrIndent,
+            Some("Input && mode == editor"),
+        ),
+        KeyBinding::new(
+            "ctrl-space",
+            ShowCompletions,
+            Some("Input && mode == editor"),
+        ),
         KeyBinding::new("ctrl-c", GridCopy, Some("DataTable")),
         KeyBinding::new("ctrl-shift-c", GridCopyWithHeaders, Some("DataTable")),
         KeyBinding::new("ctrl-a", GridSelectAll, Some("DataTable")),
@@ -1097,14 +790,19 @@ impl StudioView {
         let editor_state = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .language("sql")
-                .placeholder("-- Write SQL here. Ctrl+Enter runs statement under caret, F5 runs all.")
+                .placeholder(
+                    "-- Write SQL here. Ctrl+Enter runs statement under caret, F5 runs all.",
+                )
                 .default_value(initial_sql);
-            ed.lsp_mut().completion_provider =
-                Some(Rc::new(SqlCompletionProvider::new(provider_ref, post_insert_ref)));
+            ed.lsp_mut().completion_provider = Some(Rc::new(SqlCompletionProvider::new(
+                provider_ref,
+                post_insert_ref,
+            )));
             ed
         });
 
-        let editor_cursor_view = cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
+        let editor_cursor_view =
+            cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
 
         let _editor_sub = cx.subscribe(&editor_state, |this, entity, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) && !this.suppress_editor_sync {
@@ -1157,9 +855,7 @@ impl StudioView {
                     }
                     return;
                 }
-                let inserted = rope
-                    .slice(edit.start_byte..edit.new_end_byte)
-                    .to_string();
+                let inserted = rope.slice(edit.start_byte..edit.new_end_byte).to_string();
                 let action = this.pending_post_insert.write().ok().and_then(|mut guard| {
                     let act = guard.remove(&inserted);
                     guard.clear();
@@ -1194,15 +890,15 @@ impl StudioView {
             },
         );
 
-        let schema_filter_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Filter tables, views, procs…")
-        });
+        let schema_filter_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Filter tables, views, procs…"));
         let studio_weak_for_schema = cx.weak_entity();
         let filter_for_schema = schema_filter_input.clone();
         let schema_explorer =
             cx.new(|cx| SchemaExplorerView::new(studio_weak_for_schema, filter_for_schema, cx));
-        let _schema_filter_sub =
-            cx.subscribe(&schema_filter_input, |this, entity, event: &InputEvent, cx| {
+        let _schema_filter_sub = cx.subscribe(
+            &schema_filter_input,
+            |this, entity, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     let next = entity.read(cx).value().trim().to_ascii_lowercase();
                     if this.schema_filter_query != next {
@@ -1211,7 +907,8 @@ impl StudioView {
                         cx.notify();
                     }
                 }
-            });
+            },
+        );
 
         let app_icon = Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec()));
         let update_root = store
@@ -1327,7 +1024,7 @@ impl StudioView {
             note_save_gen: 0,
             deleted_note_undo: None,
             status_notice: None,
-            update: UpdateState::new(update_root),
+            update: new_update_state(update_root),
             _window_bounds_sub,
             window_bounds_save_gen: 0,
             space_switch_gen: 0,
@@ -1710,8 +1407,8 @@ impl StudioView {
                 .and_then(|rt| rt.cached_routines(Some(&db_name)))
                 .unwrap_or_default();
             if let Some(rt) = self.space_runtime.get_mut(&space_id) {
-                let changed =
-                    !Arc::ptr_eq(&rt.schema, &cached) || !Arc::ptr_eq(&rt.routines, &cached_routines);
+                let changed = !Arc::ptr_eq(&rt.schema, &cached)
+                    || !Arc::ptr_eq(&rt.routines, &cached_routines);
                 if changed {
                     rt.schema = cached;
                     rt.routines = cached_routines;
@@ -1993,7 +1690,10 @@ impl StudioView {
             Some(s) => format!("{s}.{name}"),
             None => name.clone(),
         };
-        let loading_sql = format!("-- Loading {} definition for {display_name}…\n", kind.label());
+        let loading_sql = format!(
+            "-- Loading {} definition for {display_name}…\n",
+            kind.label()
+        );
         let tab_id = Uuid::new_v4().to_string();
 
         if let Some(space) = self.state.spaces.iter_mut().find(|s| s.id == space_id) {
@@ -2020,13 +1720,9 @@ impl StudioView {
         self.persist(cx);
         cx.notify();
 
-        let rx = self.sessions.load_object_definition(
-            space_id.clone(),
-            database,
-            schema,
-            name,
-            kind,
-        );
+        let rx =
+            self.sessions
+                .load_object_definition(space_id.clone(), database, schema, name, kind);
         cx.spawn_in(window, async move |this, cx| {
             let outcome = rx.await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2112,11 +1808,16 @@ impl StudioView {
         });
         self.ensure_table_schema_metadata(&table, cx);
         let rid = result_id.to_string();
-        let sub = cx.subscribe_in(&table, window, move |this, entity, event: &TableEvent, window, cx| {
-            this.handle_result_table_event(&rid, entity.clone(), event, window, cx);
-        });
+        let sub = cx.subscribe_in(
+            &table,
+            window,
+            move |this, entity, event: &TableEvent, window, cx| {
+                this.handle_result_table_event(&rid, entity.clone(), event, window, cx);
+            },
+        );
         self.result_table_subs.insert(result_id.to_string(), sub);
-        self.result_tables.insert(result_id.to_string(), table.clone());
+        self.result_tables
+            .insert(result_id.to_string(), table.clone());
         table
     }
 
@@ -2173,13 +1874,7 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let pixel_delta = event.delta.pixel_delta(px(SPACE_SWIPE_LINE_PX));
-        let dx = f32::from(pixel_delta.x);
-        let dy = f32::from(pixel_delta.y);
-        if let Some(dir) = self
-            .space_swipe
-            .on_scroll(dx, dy, event.touch_phase, Instant::now())
-        {
+        if let Some(dir) = self.space_swipe.on_scroll_event(event, Instant::now()) {
             self.cycle_space(dir, window, cx);
         }
     }
@@ -2338,12 +2033,7 @@ impl StudioView {
         if let Ok(loaded) = self.store.load_snippets() {
             self.snippets = loaded;
         }
-        let mut page = SettingsPageState::new(
-            self.snippets.clone(),
-            &self.store,
-            window,
-            cx,
-        );
+        let mut page = SettingsPageState::new(self.snippets.clone(), &self.store, window, cx);
         page.active_section = section;
         self.settings_page = Some(page);
         self.managing_settings = true;
@@ -2396,7 +2086,11 @@ impl StudioView {
 
     pub(crate) fn set_mcp_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if let Err(err) = self.store.set_mcp_enabled(enabled) {
-            self.show_grid_toast(format!("Failed to update AI agents setting: {err}"), true, cx);
+            self.show_grid_toast(
+                format!("Failed to update AI agents setting: {err}"),
+                true,
+                cx,
+            );
             return;
         }
         if let Some(p) = self.settings_page.as_mut() {
@@ -2448,9 +2142,7 @@ impl StudioView {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_secs(2))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(2)).await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(p) = this.settings_page.as_mut() {
                     p.agents.copied_command_toast = false;
@@ -2482,9 +2174,7 @@ impl StudioView {
         let my_gen = self.mcp_activity_poll_gen;
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(4))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(4)).await;
                 let keep_going = this.update(cx, |this, cx| {
                     if this.mcp_activity_poll_gen != my_gen || !this.managing_settings {
                         return false;
@@ -2602,8 +2292,8 @@ impl StudioView {
         } else {
             mcp_approval_status::DENIED
         };
-        let reason = (!approved)
-            .then(|| "The user denied the statement in Larik SQL Studio.".to_string());
+        let reason =
+            (!approved).then(|| "The user denied the statement in Larik SQL Studio.".to_string());
         self.finish_active_mcp_approval(approved, status, reason, None, cx);
     }
 
@@ -2833,10 +2523,7 @@ impl StudioView {
     }
 
     pub(crate) fn delete_active_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self
-            .settings_snippets()
-            .and_then(|p| p.editing_id.clone())
-        else {
+        let Some(id) = self.settings_snippets().and_then(|p| p.editing_id.clone()) else {
             return;
         };
         if let Err(err) = self.store.delete_snippet(&id) {
@@ -2888,12 +2575,7 @@ impl StudioView {
         cx.notify();
     }
 
-    fn reorder_workspace(
-        &mut self,
-        dragged_id: &str,
-        target_id: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn reorder_workspace(&mut self, dragged_id: &str, target_id: &str, cx: &mut Context<Self>) {
         if self.state.reorder_space(dragged_id, target_id) {
             self.ensure_active_space_in_footer_window();
             self.persist(cx);
@@ -2901,12 +2583,7 @@ impl StudioView {
         }
     }
 
-    fn delete_workspace(
-        &mut self,
-        space_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn delete_workspace(&mut self, space_id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.spaces.len() <= 1 {
             return;
         }
@@ -2992,9 +2669,8 @@ impl StudioView {
                                         tab.database = Some(db.clone());
                                     }
                                 }
-                                space.active_database = space
-                                    .active_tab_database()
-                                    .or_else(|| Some(db.clone()));
+                                space.active_database =
+                                    space.active_tab_database().or_else(|| Some(db.clone()));
                             }
                             this.persist(cx);
                         }
@@ -3108,8 +2784,10 @@ impl StudioView {
             CommandPaletteMode::Commands => "Type a command, database, tab, workspace, or snippet…",
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let sub = cx.subscribe_in(&input, window, |this, entity, event: &InputEvent, window, cx| {
-            match event {
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, entity, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     let query = entity.read(cx).value().to_string();
                     this.reset_command_palette_selection(&query, Some(window));
@@ -3122,8 +2800,8 @@ impl StudioView {
                     this.confirm_command_palette_selection(window, cx);
                 }
                 _ => {}
-            }
-        });
+            },
+        );
         input.update(cx, |s, cx| s.focus(window, cx));
         self.db_palette_open = true;
         self.command_palette_mode = mode;
@@ -3198,8 +2876,7 @@ impl StudioView {
     fn build_palette_snapshot(&self, window: Option<&Window>) -> PaletteSnapshot {
         let active_space = self.state.active_space();
         let active_tab = active_space.and_then(|s| s.active_tab());
-        let space_rt = active_space
-            .and_then(|s| self.space_runtime.get(&s.id));
+        let space_rt = active_space.and_then(|s| self.space_runtime.get(&s.id));
         let tab_rt = active_tab.and_then(|t| self.tab_runtime.get(&t.id));
 
         let space_color = active_space
@@ -3215,7 +2892,8 @@ impl StudioView {
             .and_then(|t| t.database.clone())
             .or_else(|| active_space.and_then(|s| s.active_database.clone()));
         let has_results = tab_rt.is_some_and(|rt| !rt.results.is_empty());
-        let results_visible = tab_rt.is_some_and(|rt| !rt.results.is_empty() && !rt.results_dismissed);
+        let results_visible =
+            tab_rt.is_some_and(|rt| !rt.results.is_empty() && !rt.results_dismissed);
         let is_running = tab_rt.is_some_and(|rt| rt.running);
         let is_dark = StudioPalette::resolve_is_dark(self.state.theme, window);
         let active_tab_pinned = active_tab.is_some_and(|t| t.is_pinned);
@@ -3366,11 +3044,7 @@ impl StudioView {
         cx.notify();
     }
 
-    fn confirm_command_palette_selection(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn confirm_command_palette_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.db_palette_open {
             return;
         }
@@ -3911,15 +3585,14 @@ impl StudioView {
         self.popped_out_tabs.contains_key(tab_id)
     }
 
-    pub(crate) fn popout_context(
-        &self,
-        space_id: &str,
-        tab_id: &str,
-    ) -> Option<PopoutLiveContext> {
+    pub(crate) fn popout_context(&self, space_id: &str, tab_id: &str) -> Option<PopoutLiveContext> {
         let space = self.state.spaces.iter().find(|s| s.id == space_id)?;
         let tab = space.tabs.iter().find(|t| t.id == tab_id)?;
         let space_rt = self.space_runtime.get(space_id);
-        let database = tab.database.clone().or_else(|| space.active_database.clone());
+        let database = tab
+            .database
+            .clone()
+            .or_else(|| space.active_database.clone());
         let schema = space_rt
             .and_then(|rt| {
                 rt.cached_schema(database.as_deref())
@@ -4408,7 +4081,10 @@ impl StudioView {
             if !slice.trim().is_empty() {
                 return (
                     full_sql,
-                    Some((selected_range.start, selected_range.end - selected_range.start)),
+                    Some((
+                        selected_range.start,
+                        selected_range.end - selected_range.start,
+                    )),
                 );
             }
         }
@@ -4421,7 +4097,11 @@ impl StudioView {
         }
 
         let (line_start, line_len) = line_span_at(&full_sql, cursor_offset);
-        if line_len > 0 && !full_sql[line_start..line_start + line_len].trim().is_empty() {
+        if line_len > 0
+            && !full_sql[line_start..line_start + line_len]
+                .trim()
+                .is_empty()
+        {
             return (full_sql, Some((line_start, line_len)));
         }
 
@@ -4750,7 +4430,8 @@ impl StudioView {
                 if entry.record.anchor.is_tab || entry.state == NoteAnchorState::Lost {
                     continue;
                 }
-                let (updated_anchor, changed) = rebase_anchor(&entry.record.anchor, old_text, new_text);
+                let (updated_anchor, changed) =
+                    rebase_anchor(&entry.record.anchor, old_text, new_text);
                 if changed {
                     let is_lost = updated_anchor.length == 0 || updated_anchor.quote.is_empty();
                     entry.record.anchor = updated_anchor;
@@ -4959,9 +4640,11 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(space_id) = run.space_id.clone().filter(|id| {
-            self.state.spaces.iter().any(|s| &s.id == id)
-        }) else {
+        let Some(space_id) = run
+            .space_id
+            .clone()
+            .filter(|id| self.state.spaces.iter().any(|s| &s.id == id))
+        else {
             if let Some(h) = self.history_page.as_mut() {
                 h.banner_status = Some("That run's workspace no longer exists.".into());
             }
@@ -4981,9 +4664,11 @@ impl StudioView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(space_id) = run.space_id.clone().filter(|id| {
-            self.state.spaces.iter().any(|s| &s.id == id)
-        }) else {
+        let Some(space_id) = run
+            .space_id
+            .clone()
+            .filter(|id| self.state.spaces.iter().any(|s| &s.id == id))
+        else {
             if let Some(h) = self.history_page.as_mut() {
                 h.banner_status = Some("That run's workspace no longer exists.".into());
             }
@@ -5005,9 +4690,7 @@ impl StudioView {
         if let Some(tab_id) = existing_tab {
             self.switch_tab(tab_id, window, cx);
         } else {
-            let db = run
-                .database_name
-                .filter(|d| !d.trim().is_empty());
+            let db = run.database_name.filter(|d| !d.trim().is_empty());
             self.new_tab_with_content(db, run.statement, window, cx);
         }
     }
@@ -5090,13 +4773,15 @@ impl StudioView {
                 .placeholder("Tab name")
                 .default_value(current_title)
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _window, cx| {
-            match event {
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
                 InputEvent::PressEnter { .. } => this.commit_rename(cx),
                 InputEvent::Blur => this.commit_rename(cx),
                 _ => {}
-            }
-        });
+            },
+        );
         input.update(cx, |s, cx| s.focus(window, cx));
         self.renaming_tab_id = Some(tab_id);
         self.rename_input = Some(input);
@@ -5158,12 +4843,14 @@ impl StudioView {
                 .placeholder("Group name")
                 .default_value(current_name)
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _window, cx| {
-            match event {
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_group_rename(cx),
                 _ => {}
-            }
-        });
+            },
+        );
         input.update(cx, |s, cx| s.focus(window, cx));
         self.renaming_group_id = Some(group_id);
         self.rename_group_input = Some(input);
@@ -5220,12 +4907,14 @@ impl StudioView {
                 .placeholder("Result name")
                 .default_value(current_title)
         });
-        let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, _window, cx| {
-            match event {
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this, _, event: &InputEvent, _window, cx| match event {
                 InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_result_rename(cx),
                 _ => {}
-            }
-        });
+            },
+        );
         input.update(cx, |s, cx| s.focus(window, cx));
         self.renaming_result = Some((tab_id, result_id));
         self.rename_result_input = Some(input);
@@ -5382,12 +5071,7 @@ impl StudioView {
         }
     }
 
-    fn run_query(
-        &mut self,
-        statement_at_caret: bool,
-        append_result: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_query(&mut self, statement_at_caret: bool, append_result: bool, cx: &mut Context<Self>) {
         self.flush_active_editor_content(cx);
         let Some(space) = self.state.active_space().cloned() else {
             return;
@@ -5433,18 +5117,17 @@ impl StudioView {
             .map(|p| p.editor_language())
             .unwrap_or_else(|| Arc::new(SqlLanguage::tsql()));
 
-        let sql_to_run = if selected_range.start < selected_range.end
-            && selected_range.end <= full_sql.len()
-        {
-            full_sql[selected_range].to_string()
-        } else if statement_at_caret {
-            language
-                .statement_at(&full_sql, cursor_offset)
-                .map(|s| s.text)
-                .unwrap_or(full_sql)
-        } else {
-            full_sql
-        };
+        let sql_to_run =
+            if selected_range.start < selected_range.end && selected_range.end <= full_sql.len() {
+                full_sql[selected_range].to_string()
+            } else if statement_at_caret {
+                language
+                    .statement_at(&full_sql, cursor_offset)
+                    .map(|s| s.text)
+                    .unwrap_or(full_sql)
+            } else {
+                full_sql
+            };
 
         let tab_id = tab.id.clone();
         let space_id = space.id.clone();
@@ -5553,7 +5236,11 @@ impl StudioView {
                             false,
                         ));
                         let replaced = rt.apply_results(
-                            vec![QueryResult::error(err_msg, Duration::ZERO, database.clone())],
+                            vec![QueryResult::error(
+                                err_msg,
+                                Duration::ZERO,
+                                database.clone(),
+                            )],
                             append_result,
                         );
                         if let Some(old) = replaced {
@@ -6104,61 +5791,13 @@ impl Render for StudioView {
             }
             self.rail_peek.was_held = held;
         }
-        let peek_render: Option<(f32, f32, bool)> = if !self.state.rail_open {
-            match self.rail_peek.phase {
-                RailPeekPhase::Hidden => None,
-                RailPeekPhase::Open => {
-                    let mv = sample_oneshot(
-                        "rail-peek-open",
-                        self.rail_peek.anim_gen,
-                        RAIL_PEEK_OPEN_ANIM_MS,
-                        window,
-                        cx,
-                    );
-                    let progress = if is_animating(mv.status) {
-                        mv.value
-                    } else {
-                        1.0
-                    };
-                    let x = self.rail_peek.anim_from_x * (1.0 - progress);
-                    let opacity_progress = (progress * 3.0).min(1.0);
-                    let opacity = self.rail_peek.anim_from_opacity
-                        + (1.0 - self.rail_peek.anim_from_opacity) * opacity_progress;
-                    self.rail_peek.last_x = x;
-                    self.rail_peek.last_opacity = opacity;
-                    Some((x, opacity, true))
-                }
-                RailPeekPhase::Closing => {
-                    let mv = sample_oneshot_ease_in(
-                        "rail-peek-close",
-                        self.rail_peek.anim_gen,
-                        RAIL_PEEK_CLOSE_ANIM_MS,
-                        window,
-                        cx,
-                    );
-                    if !is_animating(mv.status) {
-                        self.rail_peek.finish_close();
-                        None
-                    } else {
-                        let progress = mv.value;
-                        let x = self.rail_peek.anim_from_x
-                            + (RAIL_PEEK_CLOSE_TO_X - self.rail_peek.anim_from_x) * progress;
-                        let opacity = self.rail_peek.anim_from_opacity * (1.0 - progress);
-                        self.rail_peek.last_x = x;
-                        self.rail_peek.last_opacity = opacity;
-                        Some((x, opacity, false))
-                    }
-                }
-            }
-        } else {
-            None
-        };
+        let peek_render: Option<RailPeekRender> =
+            self.rail_peek
+                .sample_overlay_render(self.state.rail_open, window, cx);
 
         let active_space = self.state.active_space();
         let active_tab = active_space.and_then(|s| s.active_tab());
-        let active_space_hex = active_space
-            .map(|s| s.color.as_str())
-            .unwrap_or("#6366F1");
+        let active_space_hex = active_space.map(|s| s.color.as_str()).unwrap_or("#6366F1");
         let arc = ArcSpaceTheme::for_window(active_space_hex, self.state.theme, window);
         let default_space_rt = SpaceRuntime::default();
         let default_tab_rt = TabRuntime::default();
@@ -6266,24 +5905,26 @@ impl Render for StudioView {
                     this.open_settings_page(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
-                let menu_open = !this.managing_settings
-                    && !this.managing_workspaces
-                    && this.history_page.is_none()
-                    && this.modal.is_none()
-                    && this.editor_state.read(cx).completion_menu_state().open;
-                if menu_open {
-                    window.dispatch_action(
-                        Box::new(Enter {
-                            secondary: false,
-                            shift: false,
-                        }),
-                        cx,
-                    );
-                } else {
-                    window.dispatch_action(Box::new(IndentInline), cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
+                    let menu_open = !this.managing_settings
+                        && !this.managing_workspaces
+                        && this.history_page.is_none()
+                        && this.modal.is_none()
+                        && this.editor_state.read(cx).completion_menu_state().open;
+                    if menu_open {
+                        window.dispatch_action(
+                            Box::new(Enter {
+                                secondary: false,
+                                shift: false,
+                            }),
+                            cx,
+                        );
+                    } else {
+                        window.dispatch_action(Box::new(IndentInline), cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &RunStatement, _, cx| {
                 if !this.managing_workspaces
                     && !this.managing_settings
@@ -6559,9 +6200,7 @@ impl Render for StudioView {
                                 .min_h_0()
                                 .mr(px(ARC_FRAME_INSET))
                                 .mb(px(ARC_FRAME_INSET))
-                                .when(!self.state.rail_open, |frame| {
-                                    frame.ml(px(ARC_FRAME_INSET))
-                                })
+                                .when(!self.state.rail_open, |frame| frame.ml(px(ARC_FRAME_INSET)))
                                 .rounded(px(ARC_CANVAS_RADIUS))
                                 .bg(arc.canvas_bg)
                                 .border_1()
@@ -6591,7 +6230,10 @@ impl Render for StudioView {
                                             cx,
                                         )
                                         .into_any_element();
-                                    let workspace_center: AnyElement = if self.state.schema_pane_open {
+                                    let workspace_center: AnyElement = if self
+                                        .state
+                                        .schema_pane_open
+                                    {
                                         let schema_width =
                                             self.schema_pane_width.clamp(240.0, 560.0);
                                         let weak = cx.entity().downgrade();
@@ -6607,7 +6249,8 @@ impl Render for StudioView {
                                             .into_any_element();
                                         h_resizable("schema-workspace-split")
                                             .on_resize(move |state, _window, cx| {
-                                                if let Some(&width) = state.read(cx).sizes().first() {
+                                                if let Some(&width) = state.read(cx).sizes().first()
+                                                {
                                                     let next = f32::from(width).clamp(240.0, 560.0);
                                                     let _ = weak.update(cx, |this, _cx| {
                                                         this.schema_pane_width = next;
@@ -6660,35 +6303,39 @@ impl Render for StudioView {
                                                 ))
                                             }),
                                     )
-                                    .child(self.render_status_bar(
-                                        active_space,
-                                        active_tab,
-                                        space_rt,
-                                        tab_rt,
-                                        arc,
-                                        palette,
-                                        cx,
-                                    ))
+                                    .child(
+                                        self.render_status_bar(
+                                            active_space,
+                                            active_tab,
+                                            space_rt,
+                                            tab_rt,
+                                            arc,
+                                            palette,
+                                            cx,
+                                        ),
+                                    )
                                 }),
                         ),
                 )
-                .when(!self.state.rail_open && !self.state.spaces.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .id("rail-peek-trigger")
-                            .absolute()
-                            .left_0()
-                            .top(px(ARC_COLLAPSED_CHROME_HEIGHT))
-                            .bottom_0()
-                            .w(px(RAIL_PEEK_TRIGGER_WIDTH))
-                            .on_hover(cx.listener(|this, &hovered, _, cx| {
-                                this.handle_rail_peek_trigger_hover(hovered, cx);
-                            }))
-                            .on_mouse_move(cx.listener(|this, _, _, cx| {
-                                this.handle_rail_peek_trigger_move(cx);
-                            })),
-                    )
-                })
+                .when(
+                    !self.state.rail_open && !self.state.spaces.is_empty(),
+                    |el| {
+                        let entity_trig_hover = cx.entity().downgrade();
+                        let entity_trig_move = cx.entity().downgrade();
+                        el.child(render_rail_peek_trigger(
+                            move |&hovered, _, cx| {
+                                let _ = entity_trig_hover.update(cx, |this, cx| {
+                                    this.handle_rail_peek_trigger_hover(hovered, cx);
+                                });
+                            },
+                            move |_, _, cx| {
+                                let _ = entity_trig_move.update(cx, |this, cx| {
+                                    this.handle_rail_peek_trigger_move(cx);
+                                });
+                            },
+                        ))
+                    },
+                )
                 .when_some(peek_render, |el, overlay| {
                     el.child(self.render_left_rail(
                         Some(overlay),
@@ -6722,13 +6369,7 @@ impl Render for StudioView {
                     ))
                 })
                 .when_some(self.rail_context_menu.clone(), |el, menu| {
-                    el.child(self.render_rail_context_menu(
-                        menu,
-                        active_space,
-                        palette,
-                        window,
-                        cx,
-                    ))
+                    el.child(self.render_rail_context_menu(menu, active_space, palette, window, cx))
                 })
                 .when_some(self.grid_context_menu.clone(), |el, menu| {
                     el.child(self.render_grid_context_menu(menu, palette, window, cx))
@@ -6849,6 +6490,7 @@ impl StudioView {
         });
 
         render_arc_studio_top_chrome(
+            "Larik SQL Studio",
             self.state.rail_open,
             &self.app_icon,
             collapsed_context,
@@ -6867,7 +6509,7 @@ impl StudioView {
     #[allow(clippy::too_many_arguments)]
     fn render_left_rail(
         &self,
-        overlay: Option<(f32, f32, bool)>,
+        overlay: Option<RailPeekRender>,
         active_space: Option<&SpaceState>,
         active_tab: Option<&TabState>,
         space_rt: &SpaceRuntime,
@@ -6898,8 +6540,7 @@ impl StudioView {
             .map(|s| s.name.clone())
             .unwrap_or_else(|| "Workspace".into());
         let space_initial = workspace_monogram(&space_name);
-        let space_custom_icon =
-            workspace_icon_name(active_space.and_then(|s| s.icon.as_deref()));
+        let space_custom_icon = workspace_icon_name(active_space.and_then(|s| s.icon.as_deref()));
 
         let space_id_for_connect = active_space.map(|s| s.id.clone());
         let space_id_for_header_power = space_id_for_connect.clone();
@@ -6925,18 +6566,6 @@ impl StudioView {
         let can_page_left = footer_start > 0;
         let can_page_right = footer_end < rail_spaces.len();
 
-        let rail_anim = if overlay.is_none() && self.rail_toggle_gen > 0 {
-            let mv = sample_oneshot(
-                "rail-open",
-                self.rail_toggle_gen,
-                DRAWER_ENTER_MS,
-                window,
-                cx,
-            );
-            is_animating(mv.status).then_some(mv.value)
-        } else {
-            None
-        };
         let space_rail_anim = if self.space_switch_gen > 0 {
             let mv = sample_oneshot(
                 "space-rail",
@@ -6950,54 +6579,37 @@ impl StudioView {
             None
         };
 
-        let container = match overlay {
-            Some((offset_x, opacity, is_open)) => {
-                let mut panel = v_flex()
-                    .id("rail-peek-overlay")
-                    .absolute()
-                    .top(px(ARC_COLLAPSED_CHROME_HEIGHT))
-                    .bottom(px(RAIL_OVERLAY_INSET))
-                    .left(px(RAIL_OVERLAY_INSET + offset_x))
-                    .w(px(ARC_RAIL_WIDTH))
-                    .rounded(px(RAIL_OVERLAY_RADIUS))
-                    .overflow_hidden()
-                    .bg(arc.frame_bg_solid)
-                    .border_1()
-                    .border_color(arc.tab_active_border)
-                    .when(opacity >= 0.99, |el| el.shadow_md())
-                    .when(opacity < 0.99, |el| el.opacity(opacity))
-                    .occlude()
-                    .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
-                        this.handle_space_swipe_scroll(event, window, cx);
-                    }))
-                    .hover_listener_mode(gpui_kit::HoverListenerMode::InputModalityIndependent)
-                    .on_hover(cx.listener(|this, &hovered, _, cx| {
-                        this.handle_rail_peek_surface_hover(hovered, cx);
-                    }))
-                    .on_mouse_move(cx.listener(|this, _, _, cx| {
-                        this.handle_rail_peek_surface_move(cx);
-                    }));
-                if is_open {
-                    panel = panel.on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                        this.handle_rail_peek_outside_press(cx);
-                    }));
-                }
-                panel
-            }
-            None => v_flex()
-                .id("rail-docked")
-                .w(px(ARC_RAIL_WIDTH))
-                .h_full()
-                .flex_shrink_0()
-                .bg(transparent_black())
-                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+        let entity_scroll = cx.entity().downgrade();
+        let entity_hover = cx.entity().downgrade();
+        let entity_move = cx.entity().downgrade();
+        let entity_out = cx.entity().downgrade();
+        let container = render_rail_container(
+            overlay,
+            self.rail_toggle_gen,
+            arc,
+            window,
+            cx,
+            move |event, window, cx| {
+                let _ = entity_scroll.update(cx, |this, cx| {
                     this.handle_space_swipe_scroll(event, window, cx);
-                }))
-                .when_some(rail_anim, |el, delta| {
-                    el.left(px(-14.0 * (1.0 - delta)))
-                        .opacity(0.2 + 0.8 * delta)
-                }),
-        };
+                });
+            },
+            move |&hovered, _, cx| {
+                let _ = entity_hover.update(cx, |this, cx| {
+                    this.handle_rail_peek_surface_hover(hovered, cx);
+                });
+            },
+            move |_, _, cx| {
+                let _ = entity_move.update(cx, |this, cx| {
+                    this.handle_rail_peek_surface_move(cx);
+                });
+            },
+            move |_, _, cx| {
+                let _ = entity_out.update(cx, |this, cx| {
+                    this.handle_rail_peek_outside_press(cx);
+                });
+            },
+        );
 
         let current_db = active_tab
             .and_then(|t| t.database.clone())
@@ -7084,23 +6696,20 @@ impl StudioView {
                                     .text_color(arc.chrome_text_secondary),
                             ),
                     )
-                    .child(
-                        div()
-                            .id("arc-rail-drag-spacer")
-                            .flex_1()
-                            .h_full()
-                            .when(overlay.is_none(), |d| {
-                                d.window_control_area(WindowControlArea::Drag)
-                                    .when(is_macos, |el| {
-                                        el.on_double_click(|_, window, _| {
-                                            window.titlebar_double_click()
-                                        })
+                    .child(div().id("arc-rail-drag-spacer").flex_1().h_full().when(
+                        overlay.is_none(),
+                        |d| {
+                            d.window_control_area(WindowControlArea::Drag)
+                                .when(is_macos, |el| {
+                                    el.on_double_click(|_, window, _| {
+                                        window.titlebar_double_click()
                                     })
-                                    .when(is_linux, |el| {
-                                        el.on_double_click(|_, window, _| window.zoom_window())
-                                    })
-                            }),
-                    ),
+                                })
+                                .when(is_linux, |el| {
+                                    el.on_double_click(|_, window, _| window.zoom_window())
+                                })
+                        },
+                    )),
             )
             .child(
                 div().px(px(10.0)).pb(px(8.0)).pt(px(2.0)).child(
@@ -7222,21 +6831,24 @@ impl StudioView {
                                             ),
                                     )
                                 })
-                                .when(!is_connected && conn_state != ConnectionState::Connecting, |row| {
-                                    row.child(
-                                        div()
-                                            .w(px(22.0))
-                                            .h(px(24.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .child(
-                                                Icon::new(IconName::Power)
-                                                    .size(px(12.5))
-                                                    .text_color(arc.space_accent),
-                                            ),
-                                    )
-                                }),
+                                .when(
+                                    !is_connected && conn_state != ConnectionState::Connecting,
+                                    |row| {
+                                        row.child(
+                                            div()
+                                                .w(px(22.0))
+                                                .h(px(24.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(
+                                                    Icon::new(IconName::Power)
+                                                        .size(px(12.5))
+                                                        .text_color(arc.space_accent),
+                                                ),
+                                        )
+                                    },
+                                ),
                         ),
                 ),
             )
@@ -7389,7 +7001,10 @@ impl StudioView {
             .when_some(
                 active_space.filter(|space| {
                     space.groups.iter().any(|g| g.is_pinned)
-                        || space.tabs.iter().any(|t| t.is_pinned && t.group_id.is_none())
+                        || space
+                            .tabs
+                            .iter()
+                            .any(|t| t.is_pinned && t.group_id.is_none())
                 }),
                 |el, space| {
                     let space_id_pinned_over = space.id.clone();
@@ -7417,19 +7032,17 @@ impl StudioView {
                         );
                         if group.is_expanded {
                             for tab in members {
-                                pinned_rows.push(
-                                    self.render_tab_row(
-                                        &space.id,
-                                        tab,
-                                        active_tab.is_some_and(|a| a.id == tab.id),
-                                        true,
-                                        true,
-                                        arc,
-                                        palette,
-                                        window,
-                                        cx,
-                                    ),
-                                );
+                                pinned_rows.push(self.render_tab_row(
+                                    &space.id,
+                                    tab,
+                                    active_tab.is_some_and(|a| a.id == tab.id),
+                                    true,
+                                    true,
+                                    arc,
+                                    palette,
+                                    window,
+                                    cx,
+                                ));
                             }
                         }
                     }
@@ -7438,19 +7051,17 @@ impl StudioView {
                         .iter()
                         .filter(|t| t.is_pinned && t.group_id.is_none())
                     {
-                        pinned_rows.push(
-                            self.render_tab_row(
-                                &space.id,
-                                tab,
-                                active_tab.is_some_and(|a| a.id == tab.id),
-                                false,
-                                true,
-                                arc,
-                                palette,
-                                window,
-                                cx,
-                            ),
-                        );
+                        pinned_rows.push(self.render_tab_row(
+                            &space.id,
+                            tab,
+                            active_tab.is_some_and(|a| a.id == tab.id),
+                            false,
+                            true,
+                            arc,
+                            palette,
+                            window,
+                            cx,
+                        ));
                     }
 
                     el.child(
@@ -7688,19 +7299,17 @@ impl StudioView {
                         );
                         if group.is_expanded {
                             for tab in members {
-                                rows.push(
-                                    self.render_tab_row(
-                                        &space.id,
-                                        tab,
-                                        active_tab.is_some_and(|a| a.id == tab.id),
-                                        true,
-                                        false,
-                                        arc,
-                                        palette,
-                                        window,
-                                        cx,
-                                    ),
-                                );
+                                rows.push(self.render_tab_row(
+                                    &space.id,
+                                    tab,
+                                    active_tab.is_some_and(|a| a.id == tab.id),
+                                    true,
+                                    false,
+                                    arc,
+                                    palette,
+                                    window,
+                                    cx,
+                                ));
                             }
                         }
                     }
@@ -7709,19 +7318,17 @@ impl StudioView {
                         .iter()
                         .filter(|t| !t.is_pinned && t.group_id.is_none())
                     {
-                        rows.push(
-                            self.render_tab_row(
-                                &space.id,
-                                tab,
-                                active_tab.is_some_and(|a| a.id == tab.id),
-                                false,
-                                false,
-                                arc,
-                                palette,
-                                window,
-                                cx,
-                            ),
-                        );
+                        rows.push(self.render_tab_row(
+                            &space.id,
+                            tab,
+                            active_tab.is_some_and(|a| a.id == tab.id),
+                            false,
+                            false,
+                            arc,
+                            palette,
+                            window,
+                            cx,
+                        ));
                     }
                 }
 
@@ -7904,7 +7511,9 @@ impl StudioView {
                                     .on_drop(cx.listener(
                                         move |this, dragged: &DraggedWorkspace, _, cx| {
                                             if dragged.space_id != sid_drop
-                                                && this.state.reorder_space(&dragged.space_id, &sid_drop)
+                                                && this
+                                                    .state
+                                                    .reorder_space(&dragged.space_id, &sid_drop)
                                             {
                                                 this.ensure_active_space_in_footer_window();
                                                 this.persist(cx);
@@ -7972,15 +7581,13 @@ impl StudioView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_history_archive_page(window, cx);
                             }))
-                            .child(
-                                Icon::new(IconName::Clock)
-                                    .size(px(14.0))
-                                    .text_color(if history_open {
-                                        arc.chrome_text
-                                    } else {
-                                        arc.chrome_text_muted
-                                    }),
-                            ),
+                            .child(Icon::new(IconName::Clock).size(px(14.0)).text_color(
+                                if history_open {
+                                    arc.chrome_text
+                                } else {
+                                    arc.chrome_text_muted
+                                },
+                            )),
                     ),
             )
     }
@@ -8123,15 +7730,13 @@ impl StudioView {
                                         }
                                     }))
                             })
-                            .child(
-                                Icon::new(IconName::Power)
-                                    .size(px(14.0))
-                                    .text_color(if conn_state == ConnectionState::Connected {
-                                        palette.text_secondary
-                                    } else {
-                                        palette.accent
-                                    }),
-                            )
+                            .child(Icon::new(IconName::Power).size(px(14.0)).text_color(
+                                if conn_state == ConnectionState::Connected {
+                                    palette.text_secondary
+                                } else {
+                                    palette.accent
+                                },
+                            ))
                             .child(
                                 div()
                                     .text_size(px(13.0))
@@ -8143,13 +7748,7 @@ impl StudioView {
                                     .child(label),
                             )
                     })
-                    .child(
-                        div()
-                            .my_1()
-                            .h(px(1.0))
-                            .w_full()
-                            .bg(palette.hairline_subtle),
-                    )
+                    .child(div().my_1().h(px(1.0)).w_full().bg(palette.hairline_subtle))
                     .child(
                         div()
                             .px_1p5()
@@ -8266,13 +7865,7 @@ impl StudioView {
                                 )
                             })),
                     )
-                    .child(
-                        div()
-                            .my_1()
-                            .h(px(1.0))
-                            .w_full()
-                            .bg(palette.hairline_subtle),
-                    )
+                    .child(div().my_1().h(px(1.0)).w_full().bg(palette.hairline_subtle))
                     .child(
                         h_flex()
                             .id("ws-flyout-new")
@@ -8495,41 +8088,34 @@ impl StudioView {
         };
 
         let mut items: Vec<AnyElement> = Vec::new();
-        let make_row = |id: String,
-                        icon: IconName,
-                        label: String,
-                        danger: bool,
-                        palette: StudioPalette| {
-            h_flex()
-                .id(SharedString::from(id))
-                .h(px(30.0))
-                .px_2()
-                .rounded(px(5.0))
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .hover(|s| s.bg(palette.subtle_hover))
-                .child(
-                    Icon::new(icon)
-                        .size(px(13.0))
-                        .text_color(if danger {
-                            palette.danger
-                        } else {
-                            palette.text_secondary
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(if danger {
-                            palette.danger
-                        } else {
-                            palette.text_primary
-                        })
-                        .truncate()
-                        .child(label),
-                )
-        };
+        let make_row =
+            |id: String, icon: IconName, label: String, danger: bool, palette: StudioPalette| {
+                h_flex()
+                    .id(SharedString::from(id))
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded(px(5.0))
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(palette.subtle_hover))
+                    .child(Icon::new(icon).size(px(13.0)).text_color(if danger {
+                        palette.danger
+                    } else {
+                        palette.text_secondary
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if danger {
+                                palette.danger
+                            } else {
+                                palette.text_primary
+                            })
+                            .truncate()
+                            .child(label),
+                    )
+            };
         let make_divider = |palette: StudioPalette| {
             div()
                 .my_1()
@@ -8544,10 +8130,7 @@ impl StudioView {
                 let Some(tab) = space.tabs.iter().find(|t| t.id == tab_id) else {
                     return div().id("rail-ctx-missing-tab").into_any_element();
                 };
-                let parent_group = tab
-                    .group_id
-                    .as_deref()
-                    .and_then(|gid| space.tab_group(gid));
+                let parent_group = tab.group_id.as_deref().and_then(|gid| space.tab_group(gid));
                 let is_grouped = parent_group.is_some();
                 let parent_pinned = parent_group.is_some_and(|g| g.is_pinned);
 
@@ -9669,10 +9252,7 @@ impl StudioView {
         let is_pinned = tab.is_pinned;
         let is_popped_out = self.is_tab_popped_out(&tab.id);
         let is_hovered = self.hovered_tab_id.as_deref() == Some(tab.id.as_str());
-        let is_running = self
-            .tab_runtime
-            .get(&tab.id)
-            .is_some_and(|rt| rt.running);
+        let is_running = self.tab_runtime.get(&tab.id).is_some_and(|rt| rt.running);
         let is_renaming = self.renaming_tab_id.as_deref() == Some(tab.id.as_str());
 
         let row = h_flex()
@@ -9742,11 +9322,13 @@ impl StudioView {
                         style
                     }
                 })
-                .on_drop(cx.listener(move |this, dragged: &DraggedQueryTab, _, cx| {
-                    if dragged.space_id == space_id_drop && dragged.tab_id != tab_id_drop {
-                        this.drop_tab_on_tab(&dragged.tab_id, &tab_id_drop, cx);
-                    }
-                }))
+                .on_drop(cx.listener(
+                    move |this, dragged: &DraggedQueryTab, _, cx| {
+                        if dragged.space_id == space_id_drop && dragged.tab_id != tab_id_drop {
+                            this.drop_tab_on_tab(&dragged.tab_id, &tab_id_drop, cx);
+                        }
+                    },
+                ))
             })
             .on_mouse_down(
                 MouseButton::Right,
@@ -9756,14 +9338,12 @@ impl StudioView {
                 }),
             )
             .when(!is_renaming, |el| {
-                el.on_aux_click(cx.listener(
-                    move |this, event: &ClickEvent, window, cx| {
-                        if event.is_middle_click() {
-                            cx.stop_propagation();
-                            this.archive_tab(tab_id_mid.clone(), window, cx);
-                        }
-                    },
-                ))
+                el.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        cx.stop_propagation();
+                        this.archive_tab(tab_id_mid.clone(), window, cx);
+                    }
+                }))
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.click_count() >= 2 {
@@ -10002,8 +9582,12 @@ impl StudioView {
                 .map(|t| t.content.as_str())
                 .unwrap_or("");
             let lang = self.active_editor_language();
-            let anchor_text =
-                describe_anchor(&entry.record.anchor, entry.state, tab_content, lang.as_ref());
+            let anchor_text = describe_anchor(
+                &entry.record.anchor,
+                entry.state,
+                tab_content,
+                lang.as_ref(),
+            );
             let top_offset_px = if let Some((start_line, _)) = anchor_line_range(entry, tab_content)
             {
                 8.0 + (start_line.saturating_sub(1) as f32) * line_height_px + scroll_offset_y
@@ -10038,13 +9622,7 @@ impl StudioView {
             None
         };
         let tab_main_anim = if self.tab_switch_gen > 0 {
-            let mv = sample_oneshot(
-                "tab-main",
-                self.tab_switch_gen,
-                TAB_SWITCH_MS,
-                window,
-                cx,
-            );
+            let mv = sample_oneshot("tab-main", self.tab_switch_gen, TAB_SWITCH_MS, window, cx);
             is_animating(mv.status).then_some(mv.value)
         } else {
             None
@@ -11138,7 +10716,8 @@ impl StudioView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let raw_query = self.command_palette_raw_query(cx);
-        let (effective_scope, clean_query) = parse_query_scope(self.command_palette_scope, &raw_query);
+        let (effective_scope, clean_query) =
+            parse_query_scope(self.command_palette_scope, &raw_query);
         let snapshot = self.build_palette_snapshot(Some(window));
         let items = build_palette_items(
             &snapshot,
@@ -11369,11 +10948,15 @@ mod tests {
 
     use larik_data::{DatabaseInfo, QueryColumn, QueryResult, TableKind, TableSchema};
 
-    use super::{
+    use studio_shell::rail::{
         RAIL_PEEK_OPEN_FROM_X, RAIL_PEEK_SUPPRESS_AFTER_HIDE_MS, RailPeekEffect, RailPeekPhase,
-        RailPeekState, SPACE_SWIPE_COOLDOWN_MS, SPACE_SWIPE_IDLE_RESET_MS, SpaceRuntime,
-        SpaceSwipeGesture, TabRuntime, filter_palette_databases, footer_space_window,
-        initial_db_palette_selection, resolve_db_palette_selection, step_db_palette_selection,
+        RailPeekState, SPACE_SWIPE_COOLDOWN_MS, SPACE_SWIPE_IDLE_RESET_MS, SpaceSwipeGesture,
+        footer_space_window,
+    };
+
+    use super::{
+        SpaceRuntime, TabRuntime, filter_palette_databases, initial_db_palette_selection,
+        resolve_db_palette_selection, step_db_palette_selection,
     };
 
     fn grid_result(rows: usize) -> QueryResult {
@@ -11435,7 +11018,10 @@ mod tests {
         assert_eq!(rt.results.len(), 2);
         assert_eq!(rt.results[0].id, first_id);
         assert_eq!(rt.results[1].title, "Result 2");
-        assert_eq!(rt.active_result_id.as_deref(), Some(rt.results[1].id.as_str()));
+        assert_eq!(
+            rt.active_result_id.as_deref(),
+            Some(rt.results[1].id.as_str())
+        );
         assert_eq!(rt.active_result().unwrap().result.rows.len(), 7);
     }
 
@@ -11507,8 +11093,7 @@ mod tests {
         rt.cache_schema(Some("AnalyticsDB"), analytics_tables);
 
         assert_eq!(
-            rt.cached_schema(Some("salesdb"))
-                .map(|s| s[0].name.clone()),
+            rt.cached_schema(Some("salesdb")).map(|s| s[0].name.clone()),
             Some("Orders".to_string())
         );
         assert_eq!(
@@ -11711,11 +11296,21 @@ mod tests {
         );
 
         assert_eq!(
-            swipe.on_scroll(-28.0, 0.0, gpui_kit::TouchPhase::Moved, t0 + Duration::from_millis(16)),
+            swipe.on_scroll(
+                -28.0,
+                0.0,
+                gpui_kit::TouchPhase::Moved,
+                t0 + Duration::from_millis(16)
+            ),
             None
         );
         assert_eq!(
-            swipe.on_scroll(-28.0, 0.0, gpui_kit::TouchPhase::Moved, t0 + Duration::from_millis(32)),
+            swipe.on_scroll(
+                -28.0,
+                0.0,
+                gpui_kit::TouchPhase::Moved,
+                t0 + Duration::from_millis(32)
+            ),
             Some(1)
         );
 

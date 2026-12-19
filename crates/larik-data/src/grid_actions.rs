@@ -184,7 +184,13 @@ pub fn format_sql_literal(
             }
             if matches!(
                 ty.as_str(),
-                "binary" | "varbinary" | "bigvarbin" | "bigbinary" | "image" | "timestamp" | "rowversion"
+                "binary"
+                    | "varbinary"
+                    | "bigvarbin"
+                    | "bigbinary"
+                    | "image"
+                    | "timestamp"
+                    | "rowversion"
             ) {
                 if raw.len() >= 2 && raw[..2].eq_ignore_ascii_case("0x") {
                     return raw.to_string();
@@ -193,7 +199,14 @@ pub fn format_sql_literal(
             }
             if matches!(
                 ty.as_str(),
-                "datetime" | "datetime2" | "datetimen" | "smalldatetime" | "date" | "time" | "daten" | "timen"
+                "datetime"
+                    | "datetime2"
+                    | "datetimen"
+                    | "smalldatetime"
+                    | "date"
+                    | "time"
+                    | "daten"
+                    | "timen"
             ) {
                 let bytes = raw.as_bytes();
                 if bytes.len() > 10 && bytes[4] == b'-' && bytes[7] == b'-' && bytes[10] == b' ' {
@@ -236,10 +249,7 @@ pub fn format_sql_literal(
             if ty == "bytea" && raw.len() >= 2 && raw[..2].eq_ignore_ascii_case("0x") {
                 return format!("E'\\\\x{}'", &raw[2..]);
             }
-            format!(
-                "E'{}'",
-                raw.replace('\\', "\\\\").replace('\'', "''")
-            )
+            format!("E'{}'", raw.replace('\\', "\\\\").replace('\'', "''"))
         }
         SqlDialectKind::MongoDb => {
             if matches!(ty.as_str(), "boolean" | "bool") {
@@ -463,29 +473,47 @@ fn tokenize_sql(sql: &str) -> Vec<SqlTok> {
         }
         match b {
             b'.' => {
-                out.push(SqlTok { kind: SqlTokKind::Dot, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::Dot,
+                    depth,
+                });
                 i += 1;
             }
             b',' => {
-                out.push(SqlTok { kind: SqlTokKind::Comma, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::Comma,
+                    depth,
+                });
                 i += 1;
             }
             b'*' => {
-                out.push(SqlTok { kind: SqlTokKind::Star, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::Star,
+                    depth,
+                });
                 i += 1;
             }
             b';' => {
-                out.push(SqlTok { kind: SqlTokKind::Semicolon, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::Semicolon,
+                    depth,
+                });
                 i += 1;
             }
             b'(' => {
-                out.push(SqlTok { kind: SqlTokKind::LParen, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::LParen,
+                    depth,
+                });
                 depth += 1;
                 i += 1;
             }
             b')' => {
                 depth = depth.saturating_sub(1);
-                out.push(SqlTok { kind: SqlTokKind::RParen, depth });
+                out.push(SqlTok {
+                    kind: SqlTokKind::RParen,
+                    depth,
+                });
                 i += 1;
             }
             b'0'..=b'9' => {
@@ -540,10 +568,40 @@ fn tok_is_word(tok: &SqlTok, kw: &str) -> bool {
 }
 
 const NOT_ALIASES: &[&str] = &[
-    "WHERE", "ON", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER", "JOIN", "ORDER", "GROUP",
-    "HAVING", "UNION", "INTERSECT", "EXCEPT", "SET", "VALUES", "INTO", "TOP", "WITH", "LIMIT",
-    "OFFSET", "FETCH", "FOR", "OPTION", "AND", "OR", "WHEN", "THEN", "ELSE", "END", "FROM",
-    "SELECT", "AS",
+    "WHERE",
+    "ON",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "CROSS",
+    "OUTER",
+    "JOIN",
+    "ORDER",
+    "GROUP",
+    "HAVING",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "SET",
+    "VALUES",
+    "INTO",
+    "TOP",
+    "WITH",
+    "LIMIT",
+    "OFFSET",
+    "FETCH",
+    "FOR",
+    "OPTION",
+    "AND",
+    "OR",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "FROM",
+    "SELECT",
+    "AS",
 ];
 
 #[derive(Debug, Clone)]
@@ -570,10 +628,7 @@ fn parse_ident_path(tokens: &[SqlTok], start: usize) -> Option<(Vec<String>, usi
     Some((parts, idx))
 }
 
-fn find_schema_table<'a>(
-    tables: &'a [TableSchema],
-    parts: &[String],
-) -> Option<&'a TableSchema> {
+fn find_schema_table<'a>(tables: &'a [TableSchema], parts: &[String]) -> Option<&'a TableSchema> {
     match parts {
         [] => None,
         [name] => tables.iter().find(|t| t.name.eq_ignore_ascii_case(name)),
@@ -588,7 +643,9 @@ fn find_table_references<'a>(tokens: &[SqlTok], tables: &'a [TableSchema]) -> Ve
     let mut refs = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
-        if tokens[i].depth == 0 && (tok_is_word(&tokens[i], "FROM") || tok_is_word(&tokens[i], "JOIN")) {
+        if tokens[i].depth == 0
+            && (tok_is_word(&tokens[i], "FROM") || tok_is_word(&tokens[i], "JOIN"))
+        {
             let mut cur = i + 1;
             let is_from = tok_is_word(&tokens[i], "FROM");
             loop {
@@ -633,7 +690,11 @@ fn find_table_references<'a>(tokens: &[SqlTok], tables: &'a [TableSchema]) -> Ve
                         next += 1;
                     }
                 }
-                if is_from && next < tokens.len() && tokens[next].depth == 0 && matches!(tokens[next].kind, SqlTokKind::Comma) {
+                if is_from
+                    && next < tokens.len()
+                    && tokens[next].depth == 0
+                    && matches!(tokens[next].kind, SqlTokKind::Comma)
+                {
                     cur = next + 1;
                     continue;
                 }
@@ -722,7 +783,10 @@ fn parse_select_projections(tokens: &[SqlTok]) -> Option<Vec<Option<SelectProjec
         if item.is_empty() {
             return None;
         }
-        if item.iter().any(|t| t.depth == 0 && matches!(t.kind, SqlTokKind::Star)) {
+        if item
+            .iter()
+            .any(|t| t.depth == 0 && matches!(t.kind, SqlTokKind::Star))
+        {
             return None;
         }
         let Some((parts, next)) = parse_ident_path(item, 0) else {
@@ -785,19 +849,30 @@ fn resolve_projection_table<'a>(
             .find(|t| t.schema.eq_ignore_ascii_case(sch) && t.name.eq_ignore_ascii_case(tbl));
     }
     refs.iter()
-        .find(|r| r.alias.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(qualifier)))
-        .or_else(|| refs.iter().find(|r| r.table.name.eq_ignore_ascii_case(qualifier)))
+        .find(|r| {
+            r.alias
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(qualifier))
+        })
+        .or_else(|| {
+            refs.iter()
+                .find(|r| r.table.name.eq_ignore_ascii_case(qualifier))
+        })
         .map(|r| r.table)
-        .or_else(|| tables.iter().find(|t| t.name.eq_ignore_ascii_case(qualifier)))
+        .or_else(|| {
+            tables
+                .iter()
+                .find(|t| t.name.eq_ignore_ascii_case(qualifier))
+        })
 }
 
 fn find_unique_owner<'a>(refs: &[TableRef<'a>], col_name: &str) -> Option<&'a TableSchema> {
     let mut unique: Vec<&TableSchema> = Vec::new();
     for r in refs {
-        if !unique
-            .iter()
-            .any(|t| t.schema.eq_ignore_ascii_case(&r.table.schema) && t.name.eq_ignore_ascii_case(&r.table.name))
-        {
+        if !unique.iter().any(|t| {
+            t.schema.eq_ignore_ascii_case(&r.table.schema)
+                && t.name.eq_ignore_ascii_case(&r.table.name)
+        }) {
             if r.table
                 .columns
                 .iter()
@@ -882,13 +957,34 @@ pub fn resolve_column_origins(
 }
 
 const FORBIDDEN_SHAPE_WORDS: &[&str] = &[
-    "GROUP", "HAVING", "DISTINCT", "UNION", "INTERSECT", "EXCEPT", "PIVOT", "UNPIVOT", "APPLY",
-    "INTO", "OVER",
+    "GROUP",
+    "HAVING",
+    "DISTINCT",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "PIVOT",
+    "UNPIVOT",
+    "APPLY",
+    "INTO",
+    "OVER",
 ];
 
 const AGGREGATE_WORDS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "STRING_AGG", "GROUPING", "STDEV", "VAR", "ARRAY_AGG",
-    "JSON_AGG", "JSONB_AGG", "BOOL_AND", "BOOL_OR",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "STRING_AGG",
+    "GROUPING",
+    "STDEV",
+    "VAR",
+    "ARRAY_AGG",
+    "JSON_AGG",
+    "JSONB_AGG",
+    "BOOL_AND",
+    "BOOL_OR",
 ];
 
 const LOSSY_KEY_TYPES: &[&str] = &[
@@ -953,7 +1049,10 @@ fn has_non_editable_shape(tokens: &[SqlTok]) -> bool {
     for tok in tokens {
         if tok.depth == 0 {
             if let SqlTokKind::Word(w) = &tok.kind {
-                if FORBIDDEN_SHAPE_WORDS.iter().any(|k| k.eq_ignore_ascii_case(w)) {
+                if FORBIDDEN_SHAPE_WORDS
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case(w))
+                {
                     return true;
                 }
             }
@@ -1133,7 +1232,12 @@ pub fn resolve_row_edit(
                 .iter()
                 .find(|c| c.name.eq_ignore_ascii_case(pk_col))
                 .and_then(|c| c.data_type.clone())
-                .or_else(|| result.columns.get(res_idx).and_then(|c| c.data_type.clone()));
+                .or_else(|| {
+                    result
+                        .columns
+                        .get(res_idx)
+                        .and_then(|c| c.data_type.clone())
+                });
             let base_ty = base_data_type(col_type.as_deref());
             if LOSSY_KEY_TYPES.iter().any(|t| *t == base_ty) {
                 key_error = Some(format!(
@@ -1188,7 +1292,10 @@ pub fn resolve_row_edit(
                 if detail.is_identity || detail.is_computed {
                     resolution.column_reasons.insert(
                         res_idx,
-                        format!("{display_name}.{} is generated and can't be written.", origin.column),
+                        format!(
+                            "{display_name}.{} is generated and can't be written.",
+                            origin.column
+                        ),
                     );
                     continue;
                 }
@@ -1208,9 +1315,8 @@ pub fn resolve_row_edit(
         }
 
         if writable.is_empty() {
-            let msg = format!(
-                "Every column of {display_name} in this result is generated or read-only."
-            );
+            let msg =
+                format!("Every column of {display_name} in this result is generated or read-only.");
             for &(idx, _) in &cols {
                 resolution
                     .column_reasons
@@ -1339,7 +1445,10 @@ pub fn build_dml_plan(
         if deleted_rows.contains(&row_ix) {
             continue;
         }
-        edits_by_row.entry(row_ix).or_default().push((src_col, new_val));
+        edits_by_row
+            .entry(row_ix)
+            .or_default()
+            .push((src_col, new_val));
     }
 
     for (row_ix, mut row_edits) in edits_by_row {
@@ -1357,7 +1466,10 @@ pub fn build_dml_plan(
             let Some(&target_ix) = resolution.column_to_target.get(&src_col) else {
                 return Err(resolution.refuse_reason(src_col));
             };
-            by_target.entry(target_ix).or_default().push((src_col, new_val));
+            by_target
+                .entry(target_ix)
+                .or_default()
+                .push((src_col, new_val));
         }
 
         for (target_ix, col_edits) in by_target {
@@ -1380,7 +1492,12 @@ pub fn build_dml_plan(
                             .find(|c| c.name.eq_ignore_ascii_case(col_name))
                             .and_then(|c| c.data_type.as_deref())
                     })
-                    .or_else(|| result.columns.get(src_col).and_then(|c| c.data_type.as_deref()));
+                    .or_else(|| {
+                        result
+                            .columns
+                            .get(src_col)
+                            .and_then(|c| c.data_type.as_deref())
+                    });
                 let lit = format_sql_literal(dialect, new_val.as_deref(), col_type);
                 assignments.push(format!("{} = {lit}", dialect.quote_ident(col_name)));
             }
@@ -1649,7 +1766,8 @@ pub fn build_reference_query(
     } else {
         REFERENCE_LOOKUP_LIMIT
     };
-    let table_sql = dialect.quote_table(reference.target_schema.as_deref(), &reference.target_table);
+    let table_sql =
+        dialect.quote_table(reference.target_schema.as_deref(), &reference.target_table);
 
     let sql = if is_list {
         let order_col = dialect.quote_ident(&reference.target_column);
@@ -2450,7 +2568,11 @@ mod tests {
         let tables = sample_tables();
         let stmt = "SELECT * FROM dbo.orders";
         let res = make_result(
-            &[("id", "int"), ("customer_id", "int"), ("status", "varchar(32)")],
+            &[
+                ("id", "int"),
+                ("customer_id", "int"),
+                ("status", "varchar(32)"),
+            ],
             vec![vec![Some("10"), Some("3"), Some("pending")]],
             stmt,
         );
@@ -2551,7 +2673,9 @@ mod tests {
             target_column: "code".into(),
         };
         let refs = resolve_column_references(&origins, &tables, &[custom.clone()]);
-        let resolved = refs.get(&2).expect("status should resolve its custom reference");
+        let resolved = refs
+            .get(&2)
+            .expect("status should resolve its custom reference");
         assert!(resolved.is_virtual);
         assert_eq!(resolved.virtual_reference_id.as_deref(), Some("vr-1"));
         assert_eq!(resolved.target_table, "order_status");
@@ -2596,7 +2720,10 @@ mod tests {
         for t in &j_tokens {
             assert!(t.start < t.end && t.end <= json.len());
             assert!(json.is_char_boundary(t.start) && json.is_char_boundary(t.end));
-            assert!(t.start >= prev_end, "tokens must be ascending & non-overlapping");
+            assert!(
+                t.start >= prev_end,
+                "tokens must be ascending & non-overlapping"
+            );
             prev_end = t.end;
         }
         let j_pairs: Vec<(&str, CellSyntaxTokenKind)> = j_tokens

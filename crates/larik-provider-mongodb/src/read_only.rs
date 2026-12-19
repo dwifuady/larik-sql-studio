@@ -107,8 +107,7 @@ pub(crate) fn is_proven_read_shell_call(call: &ShellCall) -> bool {
         if contains_write_stage(&suffix.body) {
             return false;
         }
-        if suffix.method.eq_ignore_ascii_case("limit")
-            || suffix.method.eq_ignore_ascii_case("skip")
+        if suffix.method.eq_ignore_ascii_case("limit") || suffix.method.eq_ignore_ascii_case("skip")
         {
             let Ok(count) = suffix.body.trim().parse::<i64>() else {
                 return false;

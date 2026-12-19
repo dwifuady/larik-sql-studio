@@ -505,8 +505,7 @@ pub fn build_schema_rows(
                 for (routine, routine_matches, matched_params) in matched_entries {
                     let key = object_key(prefix, &routine.schema, &routine.name);
                     let manually_expanded = expanded_objects.contains(&key);
-                    let auto_expanded =
-                        filtering && !routine_matches && !matched_params.is_empty();
+                    let auto_expanded = filtering && !routine_matches && !matched_params.is_empty();
                     let expanded = manually_expanded || auto_expanded;
 
                     rows.push(SchemaRow::Routine {
@@ -664,7 +663,9 @@ impl SchemaExplorerView {
         self.connection_state = next.connection_state;
         if self.active_db_raw.as_deref() != next.active_db {
             self.active_db_raw = next.active_db.map(str::to_string);
-            self.active_db_label = next.active_db.map(|db| SharedString::from(format!("· {db}")));
+            self.active_db_label = next
+                .active_db
+                .map(|db| SharedString::from(format!("· {db}")));
         }
         self.is_mongodb = next.is_mongodb;
         self.is_loading = next.is_loading;
@@ -759,15 +760,13 @@ impl SchemaExplorerView {
                                 .size(px(12.0))
                                 .text_color(palette.text_muted),
                             )
-                            .child(
-                                Icon::new(category.icon())
-                                    .size(px(12.5))
-                                    .text_color(if expanded {
-                                        palette.accent
-                                    } else {
-                                        palette.text_secondary
-                                    }),
-                            )
+                            .child(Icon::new(category.icon()).size(px(12.5)).text_color(
+                                if expanded {
+                                    palette.accent
+                                } else {
+                                    palette.text_secondary
+                                },
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -831,7 +830,8 @@ impl SchemaExplorerView {
                     .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.is_middle_click() {
                             cx.stop_propagation();
-                            let schema_opt = (!schema_mid.is_empty()).then_some(schema_mid.as_ref());
+                            let schema_opt =
+                                (!schema_mid.is_empty()).then_some(schema_mid.as_ref());
                             let _ = this.studio.update(cx, |studio, cx| {
                                 studio.open_table_preview_in_new_tab(
                                     schema_opt,
@@ -1124,8 +1124,7 @@ impl SchemaExplorerView {
                             let lang = studio.active_editor_language();
                             let schema_opt =
                                 (!source_schema.is_empty()).then_some(source_schema.as_ref());
-                            let clause =
-                                lang.join_clause(schema_opt, source_table.as_ref(), &fk);
+                            let clause = lang.join_clause(schema_opt, source_table.as_ref(), &fk);
                             studio.insert_into_editor(format!("\n{clause}\n"), window, cx);
                         });
                     }))
@@ -1198,7 +1197,8 @@ impl SchemaExplorerView {
                     .on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                         if event.is_middle_click() {
                             cx.stop_propagation();
-                            let schema_opt = (!schema_mid.is_empty()).then(|| schema_mid.to_string());
+                            let schema_opt =
+                                (!schema_mid.is_empty()).then(|| schema_mid.to_string());
                             let _ = this.studio.update(cx, |studio, cx| {
                                 studio.open_object_definition(
                                     schema_opt,
@@ -1574,11 +1574,10 @@ impl Render for SchemaExplorerView {
                                 .text_color(palette.text_muted),
                         )
                         .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.filter_input)
-                                    .xsmall()
-                                    .appearance(false),
-                            ),
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(Input::new(&self.filter_input).xsmall().appearance(false)),
                         )
                         .when(self.has_filter, |bar| {
                             bar.child(
@@ -1597,7 +1596,12 @@ impl Render for SchemaExplorerView {
             })
             .when(show_category_pills, |el| {
                 let filters = [
-                    ("schema-cat-all", SchemaCategoryFilter::All, "All", self.counts.total()),
+                    (
+                        "schema-cat-all",
+                        SchemaCategoryFilter::All,
+                        "All",
+                        self.counts.total(),
+                    ),
                     (
                         "schema-cat-tables",
                         SchemaCategoryFilter::Only(SchemaCategory::Tables),
@@ -1676,7 +1680,9 @@ impl Render for SchemaExplorerView {
                     .p_4()
                     .text_xs()
                     .text_color(palette.text_muted)
-                    .child("Connect a workspace to browse tables, views, procedures, and functions.")
+                    .child(
+                        "Connect a workspace to browse tables, views, procedures, and functions.",
+                    )
                     .into_any_element()
             } else if self.is_loading && self.total_objects == 0 {
                 div()
@@ -1847,8 +1853,14 @@ mod tests {
                 ..
             }
         ));
-        assert!(matches!(result.rows[1], SchemaRow::Table { is_view: false, .. }));
-        assert!(matches!(result.rows[2], SchemaRow::Table { is_view: false, .. }));
+        assert!(matches!(
+            result.rows[1],
+            SchemaRow::Table { is_view: false, .. }
+        ));
+        assert!(matches!(
+            result.rows[2],
+            SchemaRow::Table { is_view: false, .. }
+        ));
         assert!(matches!(
             result.rows[3],
             SchemaRow::Group {
@@ -1961,9 +1973,18 @@ mod tests {
         );
 
         assert_eq!(result.rows.len(), 5);
-        assert!(matches!(result.rows[1], SchemaRow::Table { expanded: true, .. }));
-        assert!(matches!(result.rows[2], SchemaRow::Column { is_pk: true, .. }));
-        assert!(matches!(result.rows[3], SchemaRow::Column { is_fk: true, .. }));
+        assert!(matches!(
+            result.rows[1],
+            SchemaRow::Table { expanded: true, .. }
+        ));
+        assert!(matches!(
+            result.rows[2],
+            SchemaRow::Column { is_pk: true, .. }
+        ));
+        assert!(matches!(
+            result.rows[3],
+            SchemaRow::Column { is_fk: true, .. }
+        ));
         assert!(matches!(result.rows[4], SchemaRow::ForeignKey { .. }));
     }
 

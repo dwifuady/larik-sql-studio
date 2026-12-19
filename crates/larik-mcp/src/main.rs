@@ -42,7 +42,10 @@ async fn main() {
     let store = match state_dir {
         Some(dir) => {
             if let Err(err) = std::fs::create_dir_all(&dir) {
-                eprintln!("larik-mcp: failed to prepare state directory {}: {err}", dir.display());
+                eprintln!(
+                    "larik-mcp: failed to prepare state directory {}: {err}",
+                    dir.display()
+                );
                 std::process::exit(1);
             }
             StudioStore::open_at(dir.join("studio.db"))

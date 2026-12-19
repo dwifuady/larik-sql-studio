@@ -15,49 +15,13 @@ use gpui_kit::{
 use larik_core::SPACE_COLORS;
 use larik_data::{ConnectionProfile, DatabaseProvider, ProviderCatalog, ProviderSettingKind};
 
-use crate::motion::animate_card_enter;
+use studio_shell::motion::animate_card_enter;
+pub use studio_shell::rail::{WORKSPACE_ICONS, workspace_icon_name};
+
 use crate::theme::{StudioPalette, parse_hex_color};
 
-pub const WORKSPACE_ICONS: &[(&str, &str, IconName)] = &[
-    ("database", "Database", IconName::Database),
-    ("server", "Server", IconName::Server),
-    ("cloud", "Cloud", IconName::Cloud),
-    ("hard-drive", "Storage", IconName::HardDrive),
-    ("layers", "Layers", IconName::Layers),
-    ("terminal", "Terminal", IconName::Terminal),
-    ("code", "Code", IconName::Code),
-    ("box", "Container", IconName::Box),
-    ("folder", "Folder", IconName::Folder),
-    ("globe", "Globe", IconName::Globe),
-    ("shield", "Shield", IconName::Shield),
-    ("lock", "Lock", IconName::Lock),
-    ("key", "Key", IconName::Key),
-    ("cpu", "Compute", IconName::Cpu),
-    ("zap", "Fast", IconName::Zap),
-    ("flame", "Production", IconName::Flame),
-    ("rocket", "Launch", IconName::Rocket),
-    ("star", "Star", IconName::Star),
-    ("briefcase", "Work", IconName::Briefcase),
-    ("building", "Enterprise", IconName::Building),
-];
-
-pub fn workspace_icon_name(icon: Option<&str>) -> Option<IconName> {
-    let key = icon?.trim();
-    if key.is_empty() {
-        return None;
-    }
-    WORKSPACE_ICONS
-        .iter()
-        .find(|(id, _, _)| id.eq_ignore_ascii_case(key))
-        .map(|(_, _, name)| *name)
-}
-
 pub fn workspace_monogram(name: &str) -> String {
-    name.trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().to_string())
-        .unwrap_or_else(|| "W".to_string())
+    studio_core::workspace_monogram(name, "W")
 }
 
 #[derive(Debug, Clone)]

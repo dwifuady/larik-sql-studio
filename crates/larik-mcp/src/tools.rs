@@ -474,14 +474,12 @@ async fn run_query(ctx: &StudioContext, args: &Value) -> Result<String> {
 
     let (space, provider) = ctx.require_space("run_query", connection)?;
 
-    let target_db = opt_str(args, "database")
-        .map(str::to_string)
-        .or_else(|| {
-            space
-                .visible_profile
-                .get_non_empty("database")
-                .map(str::to_string)
-        });
+    let target_db = opt_str(args, "database").map(str::to_string).or_else(|| {
+        space
+            .visible_profile
+            .get_non_empty("database")
+            .map(str::to_string)
+    });
 
     if query.trim().is_empty() {
         let msg = "Query cannot be empty.".to_string();
@@ -574,9 +572,9 @@ async fn run_query(ctx: &StudioContext, args: &Value) -> Result<String> {
             }
 
             let approval_id = Uuid::new_v4().simple().to_string();
-            let _ = ctx
-                .store
-                .create_mcp_approval(&approval_id, &space.id, Some(&space.name), query);
+            let _ =
+                ctx.store
+                    .create_mcp_approval(&approval_id, &space.id, Some(&space.name), query);
 
             let req = McpApprovalRequest::new(
                 approval_id.clone(),
@@ -853,14 +851,12 @@ async fn open_in_studio(ctx: &StudioContext, args: &Value) -> Result<String> {
     let query = req_str(args, "query")?;
     let (space, _provider) = ctx.require_space("open_in_studio", connection)?;
 
-    let target_db = opt_str(args, "database")
-        .map(str::to_string)
-        .or_else(|| {
-            space
-                .visible_profile
-                .get_non_empty("database")
-                .map(str::to_string)
-        });
+    let target_db = opt_str(args, "database").map(str::to_string).or_else(|| {
+        space
+            .visible_profile
+            .get_non_empty("database")
+            .map(str::to_string)
+    });
 
     let req = McpOpenRequest::new(
         Uuid::new_v4().simple().to_string(),
@@ -914,7 +910,9 @@ async fn open_in_studio(ctx: &StudioContext, args: &Value) -> Result<String> {
             Err(anyhow!(reason))
         }
         None => {
-            let reason = "Larik SQL Studio is not running. Open Larik SQL Studio to use open_in_studio.".to_string();
+            let reason =
+                "Larik SQL Studio is not running. Open Larik SQL Studio to use open_in_studio."
+                    .to_string();
             ctx.audit(
                 "open_in_studio",
                 &space,
