@@ -1,5 +1,6 @@
 use larik_data::sql_language::{
-    IdentifierQuoteStyle, split_semicolon_statements_with_options, suggest_completions_with_snippets,
+    IdentifierQuoteStyle, split_semicolon_statements_with_options,
+    suggest_completions_with_snippets,
 };
 use larik_data::{
     CompletionCandidate, CompletionKind, CompletionRequest, CompletionResult, EditorLanguage,
@@ -47,23 +48,99 @@ fn strip_leading_comments(mut s: &str) -> &str {
 }
 
 pub const MONGO_SQL_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "LEFT OUTER JOIN", "ON", "AS",
-    "AND", "OR", "NOT", "IN", "BETWEEN", "LIKE", "IS NULL", "IS NOT NULL", "ORDER BY", "GROUP BY",
-    "HAVING", "TOP", "DISTINCT", "LIMIT", "OFFSET", "FETCH FIRST", "ROWS ONLY", "INSERT INTO",
-    "VALUES", "UPDATE", "SET", "DELETE FROM", "USE", "CASE", "WHEN", "THEN", "ELSE", "END", "ASC",
-    "DESC", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "LEFT OUTER JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "BETWEEN",
+    "LIKE",
+    "IS NULL",
+    "IS NOT NULL",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "TOP",
+    "DISTINCT",
+    "LIMIT",
+    "OFFSET",
+    "FETCH FIRST",
+    "ROWS ONLY",
+    "INSERT INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "USE",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "ASC",
+    "DESC",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const MONGO_SQL_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "ISNULL", "IFNULL", "UPPER", "LOWER", "LEN",
-    "LENGTH", "TRIM", "LTRIM", "RTRIM", "CONCAT", "SUBSTRING", "SUBSTR", "ABS", "CEILING", "CEIL",
-    "FLOOR", "ROUND", "SQRT", "POWER", "YEAR", "MONTH", "DAY", "HOUR", "MINUTE", "SECOND", "NOW",
-    "GETDATE", "GETUTCDATE", "ObjectId", "ISODate", "UUID", "GUID", "NumberInt", "NumberLong",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COALESCE",
+    "ISNULL",
+    "IFNULL",
+    "UPPER",
+    "LOWER",
+    "LEN",
+    "LENGTH",
+    "TRIM",
+    "LTRIM",
+    "RTRIM",
+    "CONCAT",
+    "SUBSTRING",
+    "SUBSTR",
+    "ABS",
+    "CEILING",
+    "CEIL",
+    "FLOOR",
+    "ROUND",
+    "SQRT",
+    "POWER",
+    "YEAR",
+    "MONTH",
+    "DAY",
+    "HOUR",
+    "MINUTE",
+    "SECOND",
+    "NOW",
+    "GETDATE",
+    "GETUTCDATE",
+    "ObjectId",
+    "ISODate",
+    "UUID",
+    "GUID",
+    "NumberInt",
+    "NumberLong",
     "NumberDecimal",
 ];
 
 const SHELL_DB_METHODS: &[(&str, &str)] = &[
-    ("getCollectionNames()", "List all collections in the database"),
+    (
+        "getCollectionNames()",
+        "List all collections in the database",
+    ),
     ("getCollection('')", "Reference a collection by string name"),
     ("stats()", "Return database storage statistics"),
 ];
@@ -79,8 +156,14 @@ const SHELL_COLLECTION_METHODS: &[(&str, &str)] = &[
     ("stats()", "Return collection storage statistics"),
     ("insertOne({})", "Insert one document"),
     ("insertMany([{}])", "Insert multiple documents"),
-    ("updateOne({}, { $set: {} })", "Update first matching document"),
-    ("updateMany({}, { $set: {} })", "Update all matching documents"),
+    (
+        "updateOne({}, { $set: {} })",
+        "Update first matching document",
+    ),
+    (
+        "updateMany({}, { $set: {} })",
+        "Update all matching documents",
+    ),
     ("deleteOne({})", "Delete first matching document"),
     ("deleteMany({})", "Delete all matching documents"),
 ];
@@ -132,7 +215,10 @@ impl EditorLanguage for MongoTSqlDialect {
     }
 
     fn preview_statement(&self, _schema: Option<&str>, table: &str, limit: usize) -> String {
-        format!("SELECT * FROM {} LIMIT {limit};", self.quote_identifier(table))
+        format!(
+            "SELECT * FROM {} LIMIT {limit};",
+            self.quote_identifier(table)
+        )
     }
 
     fn suggest_completions(&self, request: &CompletionRequest<'_>) -> CompletionResult {
@@ -181,9 +267,7 @@ fn try_shell_completions(request: &CompletionRequest<'_>) -> Option<CompletionRe
     let mut items = Vec::new();
     if parts.len() == 2 {
         for table in request.tables {
-            if typed_lower.is_empty()
-                || table.name.to_ascii_lowercase().contains(&typed_lower)
-            {
+            if typed_lower.is_empty() || table.name.to_ascii_lowercase().contains(&typed_lower) {
                 items.push(CompletionCandidate {
                     label: table.name.clone(),
                     detail: Some("Collection".to_string()),
@@ -242,7 +326,10 @@ mod tests {
 
     #[test]
     fn classifies_sql_vs_shell_statements() {
-        assert_eq!(classify_statement("SELECT * FROM [users]"), StatementKind::Sql);
+        assert_eq!(
+            classify_statement("SELECT * FROM [users]"),
+            StatementKind::Sql
+        );
         assert_eq!(
             classify_statement("-- comment\ndb.users.find({})"),
             StatementKind::Shell

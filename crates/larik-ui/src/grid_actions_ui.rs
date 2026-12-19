@@ -209,9 +209,7 @@ impl StudioView {
         SqlDialectKind::from_dialect_id(dialect)
     }
 
-    pub(crate) fn active_result_table(
-        &self,
-    ) -> Option<(String, Entity<ResultGridState>)> {
+    pub(crate) fn active_result_table(&self) -> Option<(String, Entity<ResultGridState>)> {
         let tab_id = self.active_tab_id()?;
         let rt = self.tab_runtime.get(&tab_id)?;
         if rt.results_dismissed || rt.show_messages {
@@ -252,7 +250,11 @@ impl StudioView {
                 .timer(Duration::from_millis(duration_ms))
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.grid_status_toast.as_ref().is_some_and(|t| t.seq == seq) {
+                if this
+                    .grid_status_toast
+                    .as_ref()
+                    .is_some_and(|t| t.seq == seq)
+                {
                     this.grid_status_toast = None;
                     cx.notify();
                 }
@@ -597,55 +599,61 @@ impl StudioView {
 
         let is_null = current_val.is_none();
         let initial_text = current_val.unwrap_or_default();
-        let multiline = initial_text.len() > MULTILINE_THRESHOLD_CHARS || initial_text.contains('\n');
+        let multiline =
+            initial_text.len() > MULTILINE_THRESHOLD_CHARS || initial_text.contains('\n');
 
-        let (input, sub) = if multiline {
-            let init = initial_text.clone();
-            let ta = cx.new(|cx| TextareaState::new(window, cx).default_value(init));
-            let sub = cx.subscribe_in(&ta, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        if let Some(ed) = this.cell_editor.as_mut() {
-                            if ed.is_null {
-                                ed.is_null = false;
-                                cx.notify();
+        let (input, sub) =
+            if multiline {
+                let init = initial_text.clone();
+                let ta = cx.new(|cx| TextareaState::new(window, cx).default_value(init));
+                let sub =
+                    cx.subscribe_in(&ta, window, |this, _, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::Change => {
+                                if let Some(ed) = this.cell_editor.as_mut() {
+                                    if ed.is_null {
+                                        ed.is_null = false;
+                                        cx.notify();
+                                    }
+                                }
                             }
-                        }
-                    }
-                    InputEvent::PressEnter { secondary: true, .. } => {
-                        this.apply_cell_edit(None, window, cx);
-                    }
-                    _ => {}
-                }
-            });
-            ta.update(cx, |s, cx| s.focus(window, cx));
-            (CellEditorInput::Multi(ta), sub)
-        } else {
-            let init = initial_text.clone();
-            let inp = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder("NULL")
-                    .default_value(init)
-            });
-            let sub = cx.subscribe_in(&inp, window, |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::Change => {
-                        if let Some(ed) = this.cell_editor.as_mut() {
-                            if ed.is_null {
-                                ed.is_null = false;
-                                cx.notify();
+                            InputEvent::PressEnter {
+                                secondary: true, ..
+                            } => {
+                                this.apply_cell_edit(None, window, cx);
                             }
+                            _ => {}
                         }
-                    }
-                    InputEvent::PressEnter { .. } => {
-                        this.apply_cell_edit(None, window, cx);
-                    }
-                    _ => {}
-                }
-            });
-            inp.update(cx, |s, cx| s.focus(window, cx));
-            (CellEditorInput::Single(inp), sub)
-        };
+                    });
+                ta.update(cx, |s, cx| s.focus(window, cx));
+                (CellEditorInput::Multi(ta), sub)
+            } else {
+                let init = initial_text.clone();
+                let inp = cx.new(|cx| {
+                    InputState::new(window, cx)
+                        .placeholder("NULL")
+                        .default_value(init)
+                });
+                let sub =
+                    cx.subscribe_in(&inp, window, |this, _, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::Change => {
+                                if let Some(ed) = this.cell_editor.as_mut() {
+                                    if ed.is_null {
+                                        ed.is_null = false;
+                                        cx.notify();
+                                    }
+                                }
+                            }
+                            InputEvent::PressEnter { .. } => {
+                                this.apply_cell_edit(None, window, cx);
+                            }
+                            _ => {}
+                        }
+                    });
+                inp.update(cx, |s, cx| s.focus(window, cx));
+                (CellEditorInput::Single(inp), sub)
+            };
 
         self.cell_editor = Some(ActiveCellEditor {
             result_id,
@@ -915,7 +923,10 @@ impl StudioView {
             );
             return;
         };
-        if existing.as_ref().is_some_and(|reference| !reference.is_virtual) {
+        if existing
+            .as_ref()
+            .is_some_and(|reference| !reference.is_virtual)
+        {
             self.show_grid_toast("This column already has a database foreign key.", true, cx);
             return;
         }
@@ -957,14 +968,17 @@ impl StudioView {
         }
 
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find reference table"));
-        let subscription =
-            cx.subscribe_in(&input, window, |this, entity, event: &InputEvent, _window, cx| {
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, entity, event: &InputEvent, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     let query = entity.read(cx).value().to_string();
                     this.reference_editor_filter_changed(&query);
                     cx.notify();
                 }
-            });
+            },
+        );
         input.update(cx, |state, cx| state.focus(window, cx));
 
         self.reference_editor = Some(ReferenceEditorModal {
@@ -976,7 +990,9 @@ impl StudioView {
             search_input: input,
             selected_table,
             selected_column,
-            editing_existing: existing.as_ref().is_some_and(|reference| reference.is_virtual),
+            editing_existing: existing
+                .as_ref()
+                .is_some_and(|reference| reference.is_virtual),
             table_scroll: ScrollHandle::new(),
             column_scroll: ScrollHandle::new(),
             _search_sub: subscription,
@@ -1037,11 +1053,12 @@ impl StudioView {
             let Some(table) = modal.tables.get(index) else {
                 return;
             };
-            let Some(column) = modal
-                .selected_column
-                .clone()
-                .filter(|column| table.columns.iter().any(|c| c.name.eq_ignore_ascii_case(column)))
-            else {
+            let Some(column) = modal.selected_column.clone().filter(|column| {
+                table
+                    .columns
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(column))
+            }) else {
                 return;
             };
             let reference = VirtualReference {
@@ -1122,14 +1139,16 @@ impl StudioView {
     }
 
     pub(crate) fn confirm_save_edits(&mut self, cx: &mut Context<Self>) {
-        let Some((tab_id, result_id, sql, total_stmts)) = self.save_review_modal.as_ref().map(|m| {
-            (
-                m.tab_id.clone(),
-                m.result_id.clone(),
-                m.plan.batch_sql.clone(),
-                m.plan.statements.len(),
-            )
-        }) else {
+        let Some((tab_id, result_id, sql, total_stmts)) =
+            self.save_review_modal.as_ref().map(|m| {
+                (
+                    m.tab_id.clone(),
+                    m.result_id.clone(),
+                    m.plan.batch_sql.clone(),
+                    m.plan.statements.len(),
+                )
+            })
+        else {
             return;
         };
 
@@ -1376,12 +1395,7 @@ impl StudioView {
             let d = state.delegate();
             d.focused_cell().and_then(|(r, vc)| {
                 let sc = d.src_col_for_vis(vc)?;
-                Some((
-                    r,
-                    sc,
-                    d.data_version(),
-                    d.column_reference(sc).is_some(),
-                ))
+                Some((r, sc, d.data_version(), d.column_reference(sc).is_some()))
             })
         };
 
@@ -1414,7 +1428,8 @@ impl StudioView {
         let cache = {
             let state = table_state.read(cx);
             let d = state.delegate();
-            let col_name = SharedString::from(d.column_name_for_src(src_col).unwrap_or("").to_string());
+            let col_name =
+                SharedString::from(d.column_name_for_src(src_col).unwrap_or("").to_string());
             let col_type = d
                 .column_type_for_src(src_col)
                 .map(|s| SharedString::from(s.to_string()));
@@ -1499,7 +1514,8 @@ impl StudioView {
 
         pane.value_cache = Some(cache);
         if reset_scroll {
-            pane.value_scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+            pane.value_scroll_handle
+                .scroll_to_item(0, ScrollStrategy::Top);
         }
     }
 
@@ -1599,14 +1615,9 @@ impl StudioView {
         };
         cx.notify();
 
-        let rx = self.sessions.lookup_reference_rows(
-            tab_id,
-            profile,
-            database,
-            dialect,
-            reference,
-            filters,
-        );
+        let rx = self
+            .sessions
+            .lookup_reference_rows(tab_id, profile, database, dialect, reference, filters);
 
         cx.spawn(async move |this, cx| {
             let result = rx.await;
@@ -1626,10 +1637,7 @@ impl StudioView {
                         } else if outcome.matched_rows.is_empty() && outcome.is_list {
                             Some("Referenced value not found in the first 200 rows.".to_string())
                         } else if outcome.is_truncated {
-                            Some(format!(
-                                "Showing first {} rows.",
-                                outcome.result.rows.len()
-                            ))
+                            Some(format!("Showing first {} rows.", outcome.result.rows.len()))
                         } else {
                             None
                         };
@@ -1647,8 +1655,7 @@ impl StudioView {
                     Ok(Err(err)) => {
                         pane.ref_state = ReferencePreviewState::Error(err.to_string());
                     }
-                    Err(_) => {
-                    }
+                    Err(_) => {}
                 }
                 cx.notify();
             });
@@ -1750,17 +1757,18 @@ impl StudioView {
                     .w_full()
                     .items_start()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(match &editor.input {
-                        CellEditorInput::Single(inp) => Input::new(inp)
-                            .small()
-                            .disabled(is_null)
-                            .into_any_element(),
-                        CellEditorInput::Multi(ta) => Textarea::new(ta)
-                            .small()
-                            .h(px(76.0))
-                            .disabled(is_null)
-                            .into_any_element(),
-                    }))
+                    .child(
+                        div().flex_1().min_w_0().child(match &editor.input {
+                            CellEditorInput::Single(inp) => {
+                                Input::new(inp).small().disabled(is_null).into_any_element()
+                            }
+                            CellEditorInput::Multi(ta) => Textarea::new(ta)
+                                .small()
+                                .h(px(76.0))
+                                .disabled(is_null)
+                                .into_any_element(),
+                        }),
+                    )
                     .child(
                         h_flex()
                             .items_center()
@@ -1866,16 +1874,11 @@ impl StudioView {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .size(px(7.0))
-                            .rounded_full()
-                            .bg(if has_deletes {
-                                palette.danger
-                            } else {
-                                space_color
-                            }),
-                    )
+                    .child(div().size(px(7.0)).rounded_full().bg(if has_deletes {
+                        palette.danger
+                    } else {
+                        space_color
+                    }))
                     .child(
                         div()
                             .text_xs()
@@ -2083,8 +2086,9 @@ impl StudioView {
                                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                                 })
                                                 .when(is_ref_mode, |d| {
-                                                    d.text_color(palette.text_muted)
-                                                        .hover(|s| s.text_color(palette.text_primary))
+                                                    d.text_color(palette.text_muted).hover(|s| {
+                                                        s.text_color(palette.text_primary)
+                                                    })
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.set_preview_mode(PreviewMode::Value, cx);
@@ -2105,8 +2109,9 @@ impl StudioView {
                                                         .font_weight(gpui_kit::FontWeight::MEDIUM)
                                                 })
                                                 .when(!is_ref_mode, |d| {
-                                                    d.text_color(palette.text_muted)
-                                                        .hover(|s| s.text_color(palette.text_primary))
+                                                    d.text_color(palette.text_muted).hover(|s| {
+                                                        s.text_color(palette.text_primary)
+                                                    })
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.set_preview_mode(
@@ -2306,52 +2311,55 @@ impl StudioView {
                                     uniform_list(
                                         "preview-value-lines",
                                         line_count,
-                                        cx.processor(move |this, range: Range<usize>, _window, cx| {
-                                            let mono_font = cx.theme().mono_font_family.clone();
-                                            let mut items = Vec::with_capacity(range.len());
-                                            let lines_slice = this
-                                                .preview_pane
-                                                .as_ref()
-                                                .and_then(|p| p.value_cache.as_ref())
-                                                .and_then(|c| match &c.body {
-                                                    PreviewBodyData::VirtualizedLines {
-                                                        lines,
-                                                        ..
-                                                    } => Some(lines.as_slice()),
-                                                    _ => None,
-                                                });
-                                            let Some(lines_slice) = lines_slice else {
-                                                return items;
-                                            };
-                                            for idx in range {
-                                                let Some(line) = lines_slice.get(idx) else {
-                                                    continue;
+                                        cx.processor(
+                                            move |this, range: Range<usize>, _window, cx| {
+                                                let mono_font = cx.theme().mono_font_family.clone();
+                                                let mut items = Vec::with_capacity(range.len());
+                                                let lines_slice = this
+                                                    .preview_pane
+                                                    .as_ref()
+                                                    .and_then(|p| p.value_cache.as_ref())
+                                                    .and_then(|c| match &c.body {
+                                                        PreviewBodyData::VirtualizedLines {
+                                                            lines,
+                                                            ..
+                                                        } => Some(lines.as_slice()),
+                                                        _ => None,
+                                                    });
+                                                let Some(lines_slice) = lines_slice else {
+                                                    return items;
                                                 };
-                                                let content = if line.text.is_empty() {
-                                                    SharedString::new_static(" ").into_any_element()
-                                                } else if line.highlights.is_empty() {
-                                                    line.text.clone().into_any_element()
-                                                } else {
-                                                    StyledText::new(line.text.clone())
-                                                        .with_highlights(
-                                                            line.highlights.iter().cloned(),
-                                                        )
-                                                        .into_any_element()
-                                                };
-                                                items.push(
-                                                    div()
-                                                        .h(px(18.0))
-                                                        .line_height(px(18.0))
-                                                        .font_family(mono_font.clone())
-                                                        .text_size(px(12.0))
-                                                        .text_color(palette.text_primary)
-                                                        .whitespace_nowrap()
-                                                        .child(content)
-                                                        .into_any_element(),
-                                                );
-                                            }
-                                            items
-                                        }),
+                                                for idx in range {
+                                                    let Some(line) = lines_slice.get(idx) else {
+                                                        continue;
+                                                    };
+                                                    let content = if line.text.is_empty() {
+                                                        SharedString::new_static(" ")
+                                                            .into_any_element()
+                                                    } else if line.highlights.is_empty() {
+                                                        line.text.clone().into_any_element()
+                                                    } else {
+                                                        StyledText::new(line.text.clone())
+                                                            .with_highlights(
+                                                                line.highlights.iter().cloned(),
+                                                            )
+                                                            .into_any_element()
+                                                    };
+                                                    items.push(
+                                                        div()
+                                                            .h(px(18.0))
+                                                            .line_height(px(18.0))
+                                                            .font_family(mono_font.clone())
+                                                            .text_size(px(12.0))
+                                                            .text_color(palette.text_primary)
+                                                            .whitespace_nowrap()
+                                                            .child(content)
+                                                            .into_any_element(),
+                                                    );
+                                                }
+                                                items
+                                            },
+                                        ),
                                     )
                                     .size_full()
                                     .px_3()
@@ -2836,7 +2844,9 @@ impl StudioView {
             let d = state.delegate();
             let sel = d.selection();
             let (rows, cols) = sel.map_or((1, 1), |s| s.dimensions());
-            let focus = d.focused_cell().unwrap_or((menu.row_ix, menu.vis_col_opt.unwrap_or(0)));
+            let focus = d
+                .focused_cell()
+                .unwrap_or((menu.row_ix, menu.vis_col_opt.unwrap_or(0)));
             let focus_src_col = d.src_col_for_vis(focus.1);
             let res = d.edit_resolution();
             let is_editable = res.has_editable_targets();
@@ -2850,9 +2860,7 @@ impl StudioView {
             let has_pending = d.has_pending_changes();
             let reference = focus_src_col.and_then(|sc| d.column_reference(sc));
             let fk_target = reference.map(|r| r.target_table.clone());
-            let has_source = focus_src_col
-                .and_then(|sc| d.column_origin(sc))
-                .is_some();
+            let has_source = focus_src_col.and_then(|sc| d.column_origin(sc)).is_some();
             let is_custom_reference = reference.is_some_and(|r| r.is_virtual);
             let can_set_reference = has_source && reference.is_none_or(|r| r.is_virtual);
             (
@@ -2887,60 +2895,59 @@ impl StudioView {
             focus_vis_col,
         ) = info;
 
-        let make_row = |id: &'static str,
-                        icon: IconName,
-                        label: String,
-                        shortcut: Option<&'static str>,
-                        danger: bool,
-                        disabled: bool| {
-            h_flex()
-                .id(id)
-                .h(px(28.0))
-                .px_2()
-                .rounded(px(5.0))
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .when(!disabled, |d| {
-                    d.cursor_pointer().hover(|s| s.bg(palette.subtle_hover))
-                })
-                .when(disabled, |d| d.opacity(0.45))
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            Icon::new(icon)
-                                .size(px(13.0))
-                                .text_color(if danger && !disabled {
+        let make_row =
+            |id: &'static str,
+             icon: IconName,
+             label: String,
+             shortcut: Option<&'static str>,
+             danger: bool,
+             disabled: bool| {
+                h_flex()
+                    .id(id)
+                    .h(px(28.0))
+                    .px_2()
+                    .rounded(px(5.0))
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .when(!disabled, |d| {
+                        d.cursor_pointer().hover(|s| s.bg(palette.subtle_hover))
+                    })
+                    .when(disabled, |d| d.opacity(0.45))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(Icon::new(icon).size(px(13.0)).text_color(
+                                if danger && !disabled {
                                     palette.danger
                                 } else {
                                     palette.text_secondary
-                                }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(if danger && !disabled {
-                                    palette.danger
-                                } else {
-                                    palette.text_primary
-                                })
-                                .truncate()
-                                .child(label),
-                        ),
-                )
-                .when_some(shortcut, |el, sc| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(10.5))
-                            .text_color(palette.text_muted)
-                            .child(sc),
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(if danger && !disabled {
+                                        palette.danger
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .truncate()
+                                    .child(label),
+                            ),
                     )
-                })
-        };
+                    .when_some(shortcut, |el, sc| {
+                        el.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.5))
+                                .text_color(palette.text_muted)
+                                .child(sc),
+                        )
+                    })
+            };
         let make_divider = || {
             div()
                 .my_1()
@@ -2958,11 +2965,18 @@ impl StudioView {
             format!("Copy ({sel_rows_count}×{sel_cols_count})")
         };
         items.push(
-            make_row("grid-ctx-copy", IconName::Copy, copy_label, Some("Ctrl+C"), false, false)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.copy_grid_selection(false, cx);
-                }))
-                .into_any_element(),
+            make_row(
+                "grid-ctx-copy",
+                IconName::Copy,
+                copy_label,
+                Some("Ctrl+C"),
+                false,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.copy_grid_selection(false, cx);
+            }))
+            .into_any_element(),
         );
         items.push(
             make_row(
@@ -4192,5 +4206,3 @@ mod preview_perf_tests {
         assert_eq!(blob_lines[1].text.chars().count(), 50);
     }
 }
-
-

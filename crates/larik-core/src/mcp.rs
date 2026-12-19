@@ -406,7 +406,10 @@ mod tests {
         assert_eq!(McpAccess::parse_fail_closed(None), McpAccess::Off);
         assert_eq!(McpAccess::parse_fail_closed(Some("")), McpAccess::Off);
         assert_eq!(McpAccess::parse_fail_closed(Some("admin")), McpAccess::Off);
-        assert_eq!(McpAccess::parse_fail_closed(Some("read_write")), McpAccess::Off);
+        assert_eq!(
+            McpAccess::parse_fail_closed(Some("read_write")),
+            McpAccess::Off
+        );
 
         for level in McpAccess::ALL {
             assert_eq!(

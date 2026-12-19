@@ -236,7 +236,10 @@ impl DatabaseConnection for DemoConnection {
         Ok(demo_tables())
     }
 
-    async fn get_routines(&mut self, _database: Option<&str>) -> anyhow::Result<Vec<RoutineSchema>> {
+    async fn get_routines(
+        &mut self,
+        _database: Option<&str>,
+    ) -> anyhow::Result<Vec<RoutineSchema>> {
         Ok(vec![
             RoutineSchema {
                 schema: "dbo".into(),
@@ -362,11 +365,7 @@ END;"
             .then_some(120)
     }
 
-    async fn execute_dml(
-        &mut self,
-        sql: &str,
-        _database: Option<&str>,
-    ) -> anyhow::Result<u64> {
+    async fn execute_dml(&mut self, sql: &str, _database: Option<&str>) -> anyhow::Result<u64> {
         tokio::time::sleep(Duration::from_millis(30)).await;
         let upper = sql.to_ascii_uppercase();
         let count = upper
@@ -409,11 +408,9 @@ fn execute_demo_statement(
     }
 
     let table_name = find_target_table(trimmed);
-    let table = table_name.as_deref().and_then(|name| {
-        tables
-            .iter()
-            .find(|t| t.name.eq_ignore_ascii_case(name))
-    });
+    let table = table_name
+        .as_deref()
+        .and_then(|name| tables.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
 
     let Some(table) = table else {
         let err = match table_name {
@@ -533,7 +530,11 @@ fn generate_rows(table: &TableSchema, count: usize) -> Vec<Vec<Option<String>>> 
         let row = match table.name.as_str() {
             "customers" => {
                 let person = PEOPLE[i % PEOPLE.len()];
-                let first = person.split_whitespace().next().unwrap_or("user").to_ascii_lowercase();
+                let first = person
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("user")
+                    .to_ascii_lowercase();
                 let email = if i % 7 == 4 {
                     None
                 } else {

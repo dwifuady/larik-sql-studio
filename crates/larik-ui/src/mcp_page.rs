@@ -19,43 +19,11 @@ use larik_core::store::StudioStore;
 use larik_data::ProviderCatalog;
 use tokio::sync::oneshot;
 
+pub use studio_shell::settings::AgentClientKind;
+use studio_shell::settings::{find_mcp_binary, format_mcp_agent_command};
+
 use crate::studio::StudioView;
 use crate::theme::StudioPalette;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AgentClientKind {
-    ClaudeCode,
-    Cursor,
-    VsCode,
-    Codex,
-}
-
-impl AgentClientKind {
-    pub const ALL: [AgentClientKind; 4] = [
-        AgentClientKind::ClaudeCode,
-        AgentClientKind::Cursor,
-        AgentClientKind::VsCode,
-        AgentClientKind::Codex,
-    ];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude",
-            Self::Cursor => "cursor",
-            Self::VsCode => "vscode",
-            Self::Codex => "codex",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "Claude Code",
-            Self::Cursor => "Cursor",
-            Self::VsCode => "VS Code",
-            Self::Codex => "Codex",
-        }
-    }
-}
 
 pub struct PendingMcpApproval {
     pub seq: u64,
@@ -133,35 +101,7 @@ impl McpSettingsState {
 }
 
 pub fn find_mcp_server_path() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "larik-mcp.exe"
-    } else {
-        "larik-mcp"
-    };
-
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let candidates = [
-        exe_dir.join("mcp").join(exe_name),
-        exe_dir.join(exe_name),
-    ];
-    for candidate in candidates {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-
-    let mut cursor = exe_dir.as_path();
-    for _ in 0..5 {
-        for profile in ["debug", "release"] {
-            let candidate = cursor.join("target").join(profile).join(exe_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-        cursor = cursor.parent()?;
-    }
-
-    None
+    find_mcp_binary("larik-mcp")
 }
 
 pub fn format_agent_command(
@@ -169,49 +109,11 @@ pub fn format_agent_command(
     server_path: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> String {
-    let command_str = server_path
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "larik-mcp".to_string());
-
-    let quote_cli = |val: &str| -> String {
-        if val.contains(' ') {
-            format!("\"{val}\"")
-        } else {
-            val.to_string()
-        }
+    let extra_args = match state_dir {
+        Some(dir) => vec!["--state".to_string(), dir.display().to_string()],
+        None => Vec::new(),
     };
-
-    let cli_target = match state_dir {
-        Some(dir) => format!(
-            "{} --state {}",
-            quote_cli(&command_str),
-            quote_cli(&dir.display().to_string())
-        ),
-        None => quote_cli(&command_str),
-    };
-
-    let command_json = {
-        let cmd_val = serde_json::to_string(&command_str).unwrap_or_else(|_| "\"larik-mcp\"".into());
-        match state_dir {
-            Some(dir) => {
-                let dir_val = serde_json::to_string(&dir.display().to_string())
-                    .unwrap_or_else(|_| "\"\"".into());
-                format!("\"command\":{cmd_val},\"args\":[\"--state\",{dir_val}]")
-            }
-            None => format!("\"command\":{cmd_val}"),
-        }
-    };
-
-    match client {
-        AgentClientKind::ClaudeCode => format!("claude mcp add larik -- {cli_target}"),
-        AgentClientKind::Cursor => {
-            format!("{{ \"mcpServers\": {{ \"larik\": {{ {command_json} }} }} }}")
-        }
-        AgentClientKind::VsCode => {
-            format!("code --add-mcp '{{\"name\":\"larik\",\"type\":\"stdio\",{command_json}}}'")
-        }
-        AgentClientKind::Codex => format!("codex mcp add larik -- {cli_target}"),
-    }
+    format_mcp_agent_command(client, "larik", server_path, &extra_args)
 }
 
 pub fn render_ai_agents_section(
@@ -361,16 +263,11 @@ fn render_toggle_switch(
                         .border_1()
                         .border_color(palette.card_border)
                 })
-                .child(
-                    div()
-                        .size(px(15.0))
-                        .rounded_full()
-                        .bg(if checked {
-                            rgb(0x1C1412).into()
-                        } else {
-                            palette.text_secondary
-                        }),
-                ),
+                .child(div().size(px(15.0)).rounded_full().bg(if checked {
+                    rgb(0x1C1412).into()
+                } else {
+                    palette.text_secondary
+                })),
         )
         .into_any_element()
 }
@@ -754,7 +651,11 @@ fn render_activity_row(
     let detail = if let Some(reason) = entry.reason.as_deref().filter(|s| !s.trim().is_empty()) {
         format!("{} UTC · {}", entry.recorded_at, reason)
     } else {
-        let rows_word = if entry.rows_returned == 1 { "row" } else { "rows" };
+        let rows_word = if entry.rows_returned == 1 {
+            "row"
+        } else {
+            "rows"
+        };
         format!(
             "{} UTC · {} {} · {} ms",
             entry.recorded_at, entry.rows_returned, rows_word, entry.duration_ms

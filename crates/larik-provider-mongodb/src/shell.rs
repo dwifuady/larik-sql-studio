@@ -244,7 +244,9 @@ pub fn parse_shell_call(stmt: &str) -> Result<ShellCall> {
 
     let first_ident_start = skip_ws_and_comments(stmt, pos)?;
     pos = first_ident_start;
-    while pos < len && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'-' | b'$')) {
+    while pos < len
+        && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b'-' | b'$'))
+    {
         pos += 1;
     }
     let first_ident = stmt[first_ident_start..pos].to_string();
@@ -390,7 +392,10 @@ pub fn documents_to_query_result(
     for name in &col_names {
         let inferred = docs
             .iter()
-            .find_map(|d| d.get(name).filter(|v| !matches!(v, Bson::Null | Bson::Undefined)))
+            .find_map(|d| {
+                d.get(name)
+                    .filter(|v| !matches!(v, Bson::Null | Bson::Undefined))
+            })
             .map(|v| bson_type_name(v).to_string());
         columns.push(QueryColumn {
             name: name.clone(),
@@ -546,10 +551,7 @@ async fn run_shell_call(
                 .map(|s| parse_mongosh_document(s))
                 .transpose()?
                 .unwrap_or_default();
-            let mut projection = args
-                .get(1)
-                .map(|s| parse_mongosh_document(s))
-                .transpose()?;
+            let mut projection = args.get(1).map(|s| parse_mongosh_document(s)).transpose()?;
             let mut sort_doc: Option<Document> = None;
             let mut skip_val: Option<u64> = None;
             let mut user_limit: Option<i64> = None;
@@ -563,22 +565,20 @@ async fn run_shell_call(
                         projection = Some(parse_mongosh_document(&suffix.body)?);
                     }
                     "skip" => {
-                        let n: i64 = suffix
-                            .body
-                            .trim()
-                            .parse()
-                            .with_context(|| format!("Invalid .skip({}) value.", suffix.body))?;
+                        let n: i64 =
+                            suffix.body.trim().parse().with_context(|| {
+                                format!("Invalid .skip({}) value.", suffix.body)
+                            })?;
                         if n < 0 {
                             bail!(".skip() expects a non-negative integer.");
                         }
                         skip_val = Some(n as u64);
                     }
                     "limit" => {
-                        let n: i64 = suffix
-                            .body
-                            .trim()
-                            .parse()
-                            .with_context(|| format!("Invalid .limit({}) value.", suffix.body))?;
+                        let n: i64 =
+                            suffix.body.trim().parse().with_context(|| {
+                                format!("Invalid .limit({}) value.", suffix.body)
+                            })?;
                         if n < 0 {
                             bail!(".limit() expects a non-negative integer.");
                         }
@@ -609,7 +609,11 @@ async fn run_shell_call(
             let mut cursor = action.await.context("find() failed")?;
             let mut docs = Vec::new();
             let mut truncated = false;
-            while let Some(doc) = cursor.try_next().await.context("Reading find() cursor failed")? {
+            while let Some(doc) = cursor
+                .try_next()
+                .await
+                .context("Reading find() cursor failed")?
+            {
                 if docs.len() < max_rows {
                     docs.push(doc);
                 } else {
@@ -634,10 +638,7 @@ async fn run_shell_call(
                 .map(|s| parse_mongosh_document(s))
                 .transpose()?
                 .unwrap_or_default();
-            let projection = args
-                .get(1)
-                .map(|s| parse_mongosh_document(s))
-                .transpose()?;
+            let projection = args.get(1).map(|s| parse_mongosh_document(s)).transpose()?;
             let mut action = coll.find_one(filter);
             if let Some(proj) = projection {
                 action = action.projection(proj);
@@ -762,10 +763,7 @@ async fn run_shell_call(
             ))
         }
         "getindexes" => {
-            let mut cursor = coll
-                .list_indexes()
-                .await
-                .context("getIndexes() failed")?;
+            let mut cursor = coll.list_indexes().await.context("getIndexes() failed")?;
             let mut docs = Vec::new();
             while let Some(idx) = cursor
                 .try_next()
@@ -777,11 +775,7 @@ async fn run_shell_call(
                     .as_ref()
                     .and_then(|o| o.name.clone())
                     .unwrap_or_default();
-                let unique = idx
-                    .options
-                    .as_ref()
-                    .and_then(|o| o.unique)
-                    .unwrap_or(false);
+                let unique = idx.options.as_ref().and_then(|o| o.unique).unwrap_or(false);
                 docs.push(doc! {
                     "name": name,
                     "key": idx.keys,
@@ -818,10 +812,7 @@ async fn run_shell_call(
                 bail!("insertOne(doc) expects a document argument.");
             };
             let doc = parse_mongosh_document(doc_arg)?;
-            let res = coll
-                .insert_one(doc)
-                .await
-                .context("insertOne() failed")?;
+            let res = coll.insert_one(doc).await.context("insertOne() failed")?;
             let id_str = format_cell(&res.inserted_id).unwrap_or_default();
             Ok(QueryResult {
                 columns: Vec::new(),

@@ -301,16 +301,13 @@ pub(crate) fn render_grid_autoscroll_overlay<V: 'static>(
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(
-                    div()
-                        .size(px(4.5))
-                        .rounded_full()
-                        .bg(if up_active || down_active || left_active || right_active {
-                            accent
-                        } else {
-                            palette.text_primary
-                        }),
-                )
+                .child(div().size(px(4.5)).rounded_full().bg(
+                    if up_active || down_active || left_active || right_active {
+                        accent
+                    } else {
+                        palette.text_primary
+                    },
+                ))
                 .when(state.axes.vertical, |el| {
                     el.child(
                         div()
@@ -486,6 +483,9 @@ mod tests {
             autoscroll_cursor(40.0, -40.0, both),
             CursorStyle::ResizeUpLeftDownRight
         );
-        assert_eq!(autoscroll_cursor(40.0, 0.0, vert), CursorStyle::ResizeUpDown);
+        assert_eq!(
+            autoscroll_cursor(40.0, 0.0, vert),
+            CursorStyle::ResizeUpDown
+        );
     }
 }

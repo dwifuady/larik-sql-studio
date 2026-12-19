@@ -24,8 +24,7 @@ const DEFAULT_USER: &str = "postgres";
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 8;
 const DEFAULT_QUERY_TIMEOUT_SECS: u64 = 60;
 
-const UNVERIFIED_TLS_WARNING: &str =
-    "This connection does not verify the server's certificate, so someone on the network could impersonate the server.";
+const UNVERIFIED_TLS_WARNING: &str = "This connection does not verify the server's certificate, so someone on the network could impersonate the server.";
 
 const SETTINGS: &[ProviderSetting] = &[
     ProviderSetting {
@@ -144,8 +143,7 @@ impl PostgresSslMode {
             Ok(Self::Require)
         } else if raw.eq_ignore_ascii_case("verifyca") || raw.eq_ignore_ascii_case("verify-ca") {
             Ok(Self::VerifyCa)
-        } else if raw.eq_ignore_ascii_case("verifyfull")
-            || raw.eq_ignore_ascii_case("verify-full")
+        } else if raw.eq_ignore_ascii_case("verifyfull") || raw.eq_ignore_ascii_case("verify-full")
         {
             Ok(Self::VerifyFull)
         } else {
@@ -264,9 +262,7 @@ impl DatabaseProvider for PostgresProvider {
                 Some(UNVERIFIED_TLS_WARNING)
             }
             Ok(
-                PostgresSslMode::Require
-                | PostgresSslMode::VerifyCa
-                | PostgresSslMode::VerifyFull,
+                PostgresSslMode::Require | PostgresSslMode::VerifyCa | PostgresSslMode::VerifyFull,
             )
             | Err(_) => None,
         }
@@ -365,9 +361,7 @@ impl PostgresConnection {
             PostgresSslMode::Allow | PostgresSslMode::Prefer => {
                 cfg.ssl_mode(tokio_postgres::config::SslMode::Prefer);
             }
-            PostgresSslMode::Require
-            | PostgresSslMode::VerifyCa
-            | PostgresSslMode::VerifyFull => {
+            PostgresSslMode::Require | PostgresSslMode::VerifyCa | PostgresSslMode::VerifyFull => {
                 cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
             }
         }
@@ -380,9 +374,7 @@ impl PostgresConnection {
         let timeout = self.connect_timeout();
 
         match ssl_mode {
-            PostgresSslMode::Disable => {
-                connect_no_tls(&cfg, ssl_mode, timeout).await
-            }
+            PostgresSslMode::Disable => connect_no_tls(&cfg, ssl_mode, timeout).await,
             PostgresSslMode::Allow => match connect_no_tls(&cfg, ssl_mode, timeout).await {
                 Ok(session) => Ok(session),
                 Err(_) => connect_with_tls(&cfg, ssl_mode, timeout).await,
@@ -395,9 +387,9 @@ impl PostgresConnection {
                     connect_no_tls(&plain, ssl_mode, timeout).await
                 }
             },
-            PostgresSslMode::Require
-            | PostgresSslMode::VerifyCa
-            | PostgresSslMode::VerifyFull => connect_with_tls(&cfg, ssl_mode, timeout).await,
+            PostgresSslMode::Require | PostgresSslMode::VerifyCa | PostgresSslMode::VerifyFull => {
+                connect_with_tls(&cfg, ssl_mode, timeout).await
+            }
         }
     }
 
@@ -430,11 +422,9 @@ impl PostgresConnection {
         let cancel_token = session.client.cancel_token();
         if session.use_tls {
             if let Ok(tls) = build_tls_connector(session.tls_mode) {
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    cancel_token.cancel_query(tls),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(3), cancel_token.cancel_query(tls))
+                        .await;
                 return;
             }
         }
@@ -446,8 +436,7 @@ impl PostgresConnection {
 fn build_tls_connector(mode: PostgresSslMode) -> Result<MakeTlsConnector> {
     let mut builder = TlsConnector::builder();
     match mode {
-        PostgresSslMode::VerifyFull => {
-        }
+        PostgresSslMode::VerifyFull => {}
         PostgresSslMode::VerifyCa => {
             builder.danger_accept_invalid_hostnames(true);
         }
@@ -457,7 +446,9 @@ fn build_tls_connector(mode: PostgresSslMode) -> Result<MakeTlsConnector> {
         }
         PostgresSslMode::Disable => {}
     }
-    let connector = builder.build().context("Failed to initialize TLS connector")?;
+    let connector = builder
+        .build()
+        .context("Failed to initialize TLS connector")?;
     Ok(MakeTlsConnector::new(connector))
 }
 
@@ -468,7 +459,12 @@ async fn connect_no_tls(
 ) -> Result<PhysicalSession> {
     let (client, mut connection) = tokio::time::timeout(timeout, cfg.connect(NoTls))
         .await
-        .map_err(|_| anyhow!("Timed out connecting to PostgreSQL after {}s.", timeout.as_secs()))?
+        .map_err(|_| {
+            anyhow!(
+                "Timed out connecting to PostgreSQL after {}s.",
+                timeout.as_secs()
+            )
+        })?
         .map_err(format_pg_error_anyhow)?;
 
     let notices = Arc::new(Mutex::new(Vec::new()));
@@ -504,7 +500,12 @@ async fn connect_with_tls(
     let tls = build_tls_connector(ssl_mode)?;
     let (client, mut connection) = tokio::time::timeout(timeout, cfg.connect(tls))
         .await
-        .map_err(|_| anyhow!("Timed out connecting to PostgreSQL after {}s.", timeout.as_secs()))?
+        .map_err(|_| {
+            anyhow!(
+                "Timed out connecting to PostgreSQL after {}s.",
+                timeout.as_secs()
+            )
+        })?
         .map_err(format_pg_error_anyhow)?;
 
     let notices = Arc::new(Mutex::new(Vec::new()));
@@ -566,8 +567,7 @@ fn format_pg_error_anyhow(err: PgError) -> anyhow::Error {
 }
 
 fn is_permission_denied(err: &PgError) -> bool {
-    err.code()
-        .is_some_and(|code| code.code() == "42501")
+    err.code().is_some_and(|code| code.code() == "42501")
 }
 
 fn simple_messages_to_results(
@@ -1058,7 +1058,8 @@ ORDER BY r.routine_schema, r.routine_name, r.specific_name, p.ordinal_position;
                 let resolved_schema: String = row.get(0);
                 let relkind: String = row.get(1);
                 let body: Option<String> = row.get(2);
-                let Some(body) = body.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+                let Some(body) = body.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+                else {
                     return Ok(None);
                 };
                 let lang = SqlLanguage::postgres();
@@ -1095,9 +1096,7 @@ ORDER BY r.routine_schema, r.routine_name, r.specific_name, p.ordinal_position;
                     return Ok(None);
                 };
                 let def: Option<String> = row.get(0);
-                Ok(def
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty()))
+                Ok(def.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
             }
         }
     }
@@ -1171,7 +1170,11 @@ ORDER BY r.routine_schema, r.routine_name, r.specific_name, p.ordinal_position;
                 .get(&target_db)
                 .ok_or_else(|| anyhow!("PostgreSQL session unavailable."))?;
             let start = Instant::now();
-            if let Err(err) = session.client.batch_execute("BEGIN TRANSACTION READ ONLY").await {
+            if let Err(err) = session
+                .client
+                .batch_execute("BEGIN TRANSACTION READ ONLY")
+                .await
+            {
                 return Ok(vec![QueryResult::error(
                     format_pg_error(&err),
                     start.elapsed(),
@@ -1236,11 +1239,8 @@ ORDER BY r.routine_schema, r.routine_name, r.specific_name, p.ordinal_position;
                     break;
                 }
                 Err(timeout_msg) => {
-                    let mut res = QueryResult::error(
-                        timeout_msg,
-                        start.elapsed(),
-                        Some(target_db.clone()),
-                    );
+                    let mut res =
+                        QueryResult::error(timeout_msg, start.elapsed(), Some(target_db.clone()));
                     res.messages = notices;
                     res.statement = Some(stmt.text);
                     all_results.push(res);

@@ -18,9 +18,9 @@ use larik_core::{
     ArchivedTabState, MAX_AUTO_ARCHIVE_DAYS, MIN_AUTO_ARCHIVE_DAYS, SpaceState, StudioState,
 };
 
-use crate::motion::{animate_page_enter, animate_section_enter};
 use crate::studio::StudioView;
 use crate::theme::{StudioPalette, parse_hex_color};
+use studio_shell::motion::{animate_page_enter, animate_section_enter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistorySegment {
@@ -65,19 +65,20 @@ impl HistoryPageState {
         window: &mut Window,
         cx: &mut Context<StudioView>,
     ) -> Self {
-        let runs_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search executed SQL")
-        });
-        let _runs_search_sub =
-            cx.subscribe_in(&runs_search_input, window, |this, _, event: &InputEvent, _, cx| {
+        let runs_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search executed SQL"));
+        let _runs_search_sub = cx.subscribe_in(
+            &runs_search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.refresh_history_runs(cx);
                 }
-            });
+            },
+        );
 
-        let archive_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search archived tabs")
-        });
+        let archive_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search archived tabs"));
         let _archive_search_sub = cx.subscribe_in(
             &archive_search_input,
             window,
@@ -88,9 +89,8 @@ impl HistoryPageState {
             },
         );
 
-        let auto_archive_days_input = cx.new(|cx| {
-            InputState::new(window, cx).default_value(auto_archive_days.to_string())
-        });
+        let auto_archive_days_input =
+            cx.new(|cx| InputState::new(window, cx).default_value(auto_archive_days.to_string()));
         let _auto_archive_days_sub = cx.subscribe_in(
             &auto_archive_days_input,
             window,
@@ -384,8 +384,7 @@ fn render_runs_segment(
         }
     }
 
-    let show_all_workspaces_cta =
-        !page.runs_all_workspaces && page.runs_all_workspaces_count > 0;
+    let show_all_workspaces_cta = !page.runs_all_workspaces && page.runs_all_workspaces_count > 0;
     let mono_font = cx.theme().mono_font_family.clone();
 
     v_flex()
@@ -711,7 +710,11 @@ fn render_run_row(
     if show_workspace {
         meta_parts.push(resolved_space_name.to_string());
     }
-    if let Some(db) = run.database_name.as_deref().filter(|d| !d.trim().is_empty()) {
+    if let Some(db) = run
+        .database_name
+        .as_deref()
+        .filter(|d| !d.trim().is_empty())
+    {
         meta_parts.push(db.to_string());
     }
     meta_parts.push(format_duration_ms(run.duration_ms));
@@ -787,8 +790,13 @@ fn render_run_row(
                         .child(meta_line),
                 )
                 .when(
-                    run.description.as_deref().is_some_and(|s| !s.trim().is_empty())
-                        || run.reference.as_deref().is_some_and(|s| !s.trim().is_empty()),
+                    run.description
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                        || run
+                            .reference
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty()),
                     |col| {
                         col.child(
                             h_flex()

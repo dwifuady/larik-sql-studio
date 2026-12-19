@@ -79,108 +79,601 @@ impl SqlLanguage {
 }
 
 pub const TSQL_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN",
-    "CROSS JOIN", "ON", "AS", "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE", "IS NULL",
-    "IS NOT NULL", "ORDER BY", "GROUP BY", "HAVING", "TOP", "DISTINCT", "UNION", "UNION ALL",
-    "EXCEPT", "INTERSECT", "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "CREATE TABLE",
-    "ALTER TABLE", "DROP TABLE", "CREATE VIEW", "CREATE INDEX", "WITH", "CASE", "WHEN", "THEN",
-    "ELSE", "END", "BEGIN", "COMMIT", "ROLLBACK", "TRANSACTION", "DECLARE", "USE", "EXEC", "GO",
-    "OVER", "PARTITION BY", "ASC", "DESC", "OFFSET", "FETCH NEXT", "ROWS ONLY", "MERGE", "OUTPUT",
-    "PRINT", "TRY", "CATCH", "THROW", "RAISERROR", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "RIGHT JOIN",
+    "FULL OUTER JOIN",
+    "CROSS JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "EXISTS",
+    "BETWEEN",
+    "LIKE",
+    "IS NULL",
+    "IS NOT NULL",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "TOP",
+    "DISTINCT",
+    "UNION",
+    "UNION ALL",
+    "EXCEPT",
+    "INTERSECT",
+    "INSERT INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "CREATE TABLE",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "CREATE VIEW",
+    "CREATE INDEX",
+    "WITH",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "TRANSACTION",
+    "DECLARE",
+    "USE",
+    "EXEC",
+    "GO",
+    "OVER",
+    "PARTITION BY",
+    "ASC",
+    "DESC",
+    "OFFSET",
+    "FETCH NEXT",
+    "ROWS ONLY",
+    "MERGE",
+    "OUTPUT",
+    "PRINT",
+    "TRY",
+    "CATCH",
+    "THROW",
+    "RAISERROR",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const TSQL_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "ISNULL", "NULLIF", "CAST", "CONVERT",
-    "GETDATE", "GETUTCDATE", "SYSDATETIME", "DATEADD", "DATEDIFF", "DATENAME", "DATEPART",
-    "FORMAT", "LEN", "DATALENGTH", "LOWER", "UPPER", "LTRIM", "RTRIM", "TRIM", "SUBSTRING",
-    "CHARINDEX", "REPLACE", "STRING_AGG", "CONCAT", "CONCAT_WS", "ROW_NUMBER", "RANK",
-    "DENSE_RANK", "LAG", "LEAD", "FIRST_VALUE", "LAST_VALUE", "IIF", "CHOOSE", "NEWID",
-    "SCOPE_IDENTITY", "OBJECT_ID", "DB_NAME", "SUSER_SNAME", "JSON_VALUE", "JSON_QUERY",
-    "OPENJSON", "ABS", "ROUND", "CEILING", "FLOOR",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COALESCE",
+    "ISNULL",
+    "NULLIF",
+    "CAST",
+    "CONVERT",
+    "GETDATE",
+    "GETUTCDATE",
+    "SYSDATETIME",
+    "DATEADD",
+    "DATEDIFF",
+    "DATENAME",
+    "DATEPART",
+    "FORMAT",
+    "LEN",
+    "DATALENGTH",
+    "LOWER",
+    "UPPER",
+    "LTRIM",
+    "RTRIM",
+    "TRIM",
+    "SUBSTRING",
+    "CHARINDEX",
+    "REPLACE",
+    "STRING_AGG",
+    "CONCAT",
+    "CONCAT_WS",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "LAG",
+    "LEAD",
+    "FIRST_VALUE",
+    "LAST_VALUE",
+    "IIF",
+    "CHOOSE",
+    "NEWID",
+    "SCOPE_IDENTITY",
+    "OBJECT_ID",
+    "DB_NAME",
+    "SUSER_SNAME",
+    "JSON_VALUE",
+    "JSON_QUERY",
+    "OPENJSON",
+    "ABS",
+    "ROUND",
+    "CEILING",
+    "FLOOR",
 ];
 
 pub const SQL_KEYWORDS: &[&str] = TSQL_KEYWORDS;
 pub const SQL_FUNCTIONS: &[&str] = TSQL_FUNCTIONS;
 
 pub const POSTGRES_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN",
-    "CROSS JOIN", "LATERAL", "ON", "AS", "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE",
-    "ILIKE", "SIMILAR TO", "IS NULL", "IS NOT NULL", "IS DISTINCT FROM", "ORDER BY", "GROUP BY",
-    "HAVING", "LIMIT", "OFFSET", "FETCH FIRST", "ROWS ONLY", "DISTINCT", "DISTINCT ON", "UNION",
-    "UNION ALL", "EXCEPT", "INTERSECT", "INSERT INTO", "VALUES", "ON CONFLICT", "CONFLICT",
-    "DO NOTHING", "DO UPDATE", "UPDATE", "SET", "DELETE FROM", "RETURNING", "CREATE TABLE",
-    "ALTER TABLE", "DROP TABLE", "CREATE VIEW", "CREATE INDEX", "WITH", "RECURSIVE", "CASE",
-    "WHEN", "THEN", "ELSE", "END", "BEGIN", "COMMIT", "ROLLBACK", "OVER", "PARTITION BY", "ASC",
-    "DESC", "NULLS FIRST", "NULLS LAST", "EXPLAIN", "ANALYZE", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "RIGHT JOIN",
+    "FULL OUTER JOIN",
+    "CROSS JOIN",
+    "LATERAL",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "EXISTS",
+    "BETWEEN",
+    "LIKE",
+    "ILIKE",
+    "SIMILAR TO",
+    "IS NULL",
+    "IS NOT NULL",
+    "IS DISTINCT FROM",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "FETCH FIRST",
+    "ROWS ONLY",
+    "DISTINCT",
+    "DISTINCT ON",
+    "UNION",
+    "UNION ALL",
+    "EXCEPT",
+    "INTERSECT",
+    "INSERT INTO",
+    "VALUES",
+    "ON CONFLICT",
+    "CONFLICT",
+    "DO NOTHING",
+    "DO UPDATE",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "RETURNING",
+    "CREATE TABLE",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "CREATE VIEW",
+    "CREATE INDEX",
+    "WITH",
+    "RECURSIVE",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "OVER",
+    "PARTITION BY",
+    "ASC",
+    "DESC",
+    "NULLS FIRST",
+    "NULLS LAST",
+    "EXPLAIN",
+    "ANALYZE",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const POSTGRES_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "GREATEST", "LEAST", "CAST",
-    "NOW", "CURRENT_TIMESTAMP", "CURRENT_DATE", "DATE_TRUNC", "DATE_PART", "EXTRACT", "AGE",
-    "TO_CHAR", "TO_DATE", "TO_TIMESTAMP", "LENGTH", "CHAR_LENGTH", "LOWER", "UPPER", "BTRIM",
-    "LTRIM", "RTRIM", "TRIM", "SUBSTRING", "POSITION", "SPLIT_PART", "REGEXP_REPLACE", "REPLACE",
-    "STRING_AGG", "ARRAY_AGG", "CONCAT", "CONCAT_WS", "JSONB_BUILD_OBJECT", "JSONB_BUILD_ARRAY",
-    "JSONB_EXTRACT_PATH", "JSONB_EXTRACT_PATH_TEXT", "JSON_BUILD_OBJECT", "JSON_AGG", "JSONB_AGG",
-    "GENERATE_SERIES", "UNNEST", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD",
-    "FIRST_VALUE", "LAST_VALUE", "ABS", "ROUND", "CEIL", "FLOOR",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COALESCE",
+    "NULLIF",
+    "GREATEST",
+    "LEAST",
+    "CAST",
+    "NOW",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "DATE_TRUNC",
+    "DATE_PART",
+    "EXTRACT",
+    "AGE",
+    "TO_CHAR",
+    "TO_DATE",
+    "TO_TIMESTAMP",
+    "LENGTH",
+    "CHAR_LENGTH",
+    "LOWER",
+    "UPPER",
+    "BTRIM",
+    "LTRIM",
+    "RTRIM",
+    "TRIM",
+    "SUBSTRING",
+    "POSITION",
+    "SPLIT_PART",
+    "REGEXP_REPLACE",
+    "REPLACE",
+    "STRING_AGG",
+    "ARRAY_AGG",
+    "CONCAT",
+    "CONCAT_WS",
+    "JSONB_BUILD_OBJECT",
+    "JSONB_BUILD_ARRAY",
+    "JSONB_EXTRACT_PATH",
+    "JSONB_EXTRACT_PATH_TEXT",
+    "JSON_BUILD_OBJECT",
+    "JSON_AGG",
+    "JSONB_AGG",
+    "GENERATE_SERIES",
+    "UNNEST",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "LAG",
+    "LEAD",
+    "FIRST_VALUE",
+    "LAST_VALUE",
+    "ABS",
+    "ROUND",
+    "CEIL",
+    "FLOOR",
 ];
 
 pub const SQLITE_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "CROSS JOIN", "ON", "AS", "AND",
-    "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE", "GLOB", "IS NULL", "IS NOT NULL", "ORDER BY",
-    "GROUP BY", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION", "UNION ALL", "EXCEPT",
-    "INTERSECT", "INSERT INTO", "REPLACE INTO", "VALUES", "ON CONFLICT", "DO NOTHING", "DO UPDATE",
-    "UPDATE", "SET", "DELETE FROM", "RETURNING", "CREATE TABLE", "ALTER TABLE", "DROP TABLE",
-    "CREATE VIEW", "CREATE INDEX", "AUTOINCREMENT", "WITHOUT ROWID", "STRICT", "WITH", "RECURSIVE",
-    "CASE", "WHEN", "THEN", "ELSE", "END", "BEGIN", "COMMIT", "ROLLBACK", "PRAGMA", "VACUUM",
-    "EXPLAIN", "OVER", "PARTITION BY", "ASC", "DESC", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "CROSS JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "EXISTS",
+    "BETWEEN",
+    "LIKE",
+    "GLOB",
+    "IS NULL",
+    "IS NOT NULL",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "DISTINCT",
+    "UNION",
+    "UNION ALL",
+    "EXCEPT",
+    "INTERSECT",
+    "INSERT INTO",
+    "REPLACE INTO",
+    "VALUES",
+    "ON CONFLICT",
+    "DO NOTHING",
+    "DO UPDATE",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "RETURNING",
+    "CREATE TABLE",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "CREATE VIEW",
+    "CREATE INDEX",
+    "AUTOINCREMENT",
+    "WITHOUT ROWID",
+    "STRICT",
+    "WITH",
+    "RECURSIVE",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "PRAGMA",
+    "VACUUM",
+    "EXPLAIN",
+    "OVER",
+    "PARTITION BY",
+    "ASC",
+    "DESC",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const SQLITE_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "IFNULL", "COALESCE", "NULLIF", "IIF", "CAST", "DATE",
-    "TIME", "DATETIME", "JULIANDAY", "UNIXEPOCH", "STRFTIME", "LENGTH", "LOWER", "UPPER", "LTRIM",
-    "RTRIM", "TRIM", "SUBSTR", "INSTR", "REPLACE", "GROUP_CONCAT", "PRINTF", "FORMAT", "JSON",
-    "JSON_EXTRACT", "JSON_TYPE", "JSON_OBJECT", "JSON_ARRAY", "JSON_GROUP_ARRAY", "TYPEOF",
-    "LAST_INSERT_ROWID", "CHANGES", "TOTAL_CHANGES", "RANDOM", "HEX", "ROW_NUMBER", "RANK",
-    "DENSE_RANK", "LAG", "LEAD", "ABS", "ROUND",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "IFNULL",
+    "COALESCE",
+    "NULLIF",
+    "IIF",
+    "CAST",
+    "DATE",
+    "TIME",
+    "DATETIME",
+    "JULIANDAY",
+    "UNIXEPOCH",
+    "STRFTIME",
+    "LENGTH",
+    "LOWER",
+    "UPPER",
+    "LTRIM",
+    "RTRIM",
+    "TRIM",
+    "SUBSTR",
+    "INSTR",
+    "REPLACE",
+    "GROUP_CONCAT",
+    "PRINTF",
+    "FORMAT",
+    "JSON",
+    "JSON_EXTRACT",
+    "JSON_TYPE",
+    "JSON_OBJECT",
+    "JSON_ARRAY",
+    "JSON_GROUP_ARRAY",
+    "TYPEOF",
+    "LAST_INSERT_ROWID",
+    "CHANGES",
+    "TOTAL_CHANGES",
+    "RANDOM",
+    "HEX",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "LAG",
+    "LEAD",
+    "ABS",
+    "ROUND",
 ];
 
 pub const MYSQL_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "CROSS JOIN",
-    "ON", "AS", "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE", "REGEXP", "IS NULL",
-    "IS NOT NULL", "ORDER BY", "GROUP BY", "HAVING", "LIMIT", "OFFSET", "DISTINCT", "UNION",
-    "UNION ALL", "INSERT INTO", "REPLACE INTO", "VALUES", "ON DUPLICATE KEY UPDATE", "UPDATE",
-    "SET", "DELETE FROM", "CREATE TABLE", "ALTER TABLE", "DROP TABLE", "CREATE VIEW",
-    "CREATE INDEX", "AUTO_INCREMENT", "WITH", "RECURSIVE", "CASE", "WHEN", "THEN", "ELSE", "END",
-    "BEGIN", "COMMIT", "ROLLBACK", "USE", "SHOW TABLES", "SHOW DATABASES", "DESCRIBE", "EXPLAIN",
-    "OVER", "PARTITION BY", "ASC", "DESC", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "RIGHT JOIN",
+    "CROSS JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "EXISTS",
+    "BETWEEN",
+    "LIKE",
+    "REGEXP",
+    "IS NULL",
+    "IS NOT NULL",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "DISTINCT",
+    "UNION",
+    "UNION ALL",
+    "INSERT INTO",
+    "REPLACE INTO",
+    "VALUES",
+    "ON DUPLICATE KEY UPDATE",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "CREATE TABLE",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "CREATE VIEW",
+    "CREATE INDEX",
+    "AUTO_INCREMENT",
+    "WITH",
+    "RECURSIVE",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "USE",
+    "SHOW TABLES",
+    "SHOW DATABASES",
+    "DESCRIBE",
+    "EXPLAIN",
+    "OVER",
+    "PARTITION BY",
+    "ASC",
+    "DESC",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const MYSQL_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "IFNULL", "COALESCE", "NULLIF", "IF", "CAST", "CONVERT",
-    "NOW", "CURDATE", "CURTIME", "UTC_TIMESTAMP", "DATE_FORMAT", "STR_TO_DATE", "DATE_ADD",
-    "DATE_SUB", "DATEDIFF", "TIMESTAMPDIFF", "CHAR_LENGTH", "LENGTH", "LOWER", "UPPER", "LTRIM",
-    "RTRIM", "TRIM", "SUBSTRING", "LOCATE", "INSTR", "REPLACE", "GROUP_CONCAT", "CONCAT",
-    "CONCAT_WS", "JSON_EXTRACT", "JSON_UNQUOTE", "JSON_OBJECT", "JSON_ARRAY", "JSON_ARRAYAGG",
-    "LAST_INSERT_ID", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD", "ABS", "ROUND", "CEIL",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "IFNULL",
+    "COALESCE",
+    "NULLIF",
+    "IF",
+    "CAST",
+    "CONVERT",
+    "NOW",
+    "CURDATE",
+    "CURTIME",
+    "UTC_TIMESTAMP",
+    "DATE_FORMAT",
+    "STR_TO_DATE",
+    "DATE_ADD",
+    "DATE_SUB",
+    "DATEDIFF",
+    "TIMESTAMPDIFF",
+    "CHAR_LENGTH",
+    "LENGTH",
+    "LOWER",
+    "UPPER",
+    "LTRIM",
+    "RTRIM",
+    "TRIM",
+    "SUBSTRING",
+    "LOCATE",
+    "INSTR",
+    "REPLACE",
+    "GROUP_CONCAT",
+    "CONCAT",
+    "CONCAT_WS",
+    "JSON_EXTRACT",
+    "JSON_UNQUOTE",
+    "JSON_OBJECT",
+    "JSON_ARRAY",
+    "JSON_ARRAYAGG",
+    "LAST_INSERT_ID",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "LAG",
+    "LEAD",
+    "ABS",
+    "ROUND",
+    "CEIL",
     "FLOOR",
 ];
 
 pub const GENERIC_SQL_KEYWORDS: &[&str] = &[
-    "SELECT", "FROM", "WHERE", "JOIN", "INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL OUTER JOIN",
-    "CROSS JOIN", "ON", "AS", "AND", "OR", "NOT", "IN", "EXISTS", "BETWEEN", "LIKE", "IS NULL",
-    "IS NOT NULL", "ORDER BY", "GROUP BY", "HAVING", "DISTINCT", "UNION", "UNION ALL", "EXCEPT",
-    "INTERSECT", "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "CREATE TABLE",
-    "ALTER TABLE", "DROP TABLE", "CREATE VIEW", "CREATE INDEX", "WITH", "CASE", "WHEN", "THEN",
-    "ELSE", "END", "BEGIN", "COMMIT", "ROLLBACK", "OVER", "PARTITION BY", "ASC", "DESC",
-    "OFFSET", "FETCH FIRST", "ROWS ONLY", "NULL", "TRUE", "FALSE",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "JOIN",
+    "INNER JOIN",
+    "LEFT JOIN",
+    "RIGHT JOIN",
+    "FULL OUTER JOIN",
+    "CROSS JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "EXISTS",
+    "BETWEEN",
+    "LIKE",
+    "IS NULL",
+    "IS NOT NULL",
+    "ORDER BY",
+    "GROUP BY",
+    "HAVING",
+    "DISTINCT",
+    "UNION",
+    "UNION ALL",
+    "EXCEPT",
+    "INTERSECT",
+    "INSERT INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "CREATE TABLE",
+    "ALTER TABLE",
+    "DROP TABLE",
+    "CREATE VIEW",
+    "CREATE INDEX",
+    "WITH",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "BEGIN",
+    "COMMIT",
+    "ROLLBACK",
+    "OVER",
+    "PARTITION BY",
+    "ASC",
+    "DESC",
+    "OFFSET",
+    "FETCH FIRST",
+    "ROWS ONLY",
+    "NULL",
+    "TRUE",
+    "FALSE",
 ];
 
 pub const GENERIC_SQL_FUNCTIONS: &[&str] = &[
-    "COUNT", "SUM", "AVG", "MIN", "MAX", "COALESCE", "NULLIF", "CAST", "CURRENT_TIMESTAMP",
-    "CURRENT_DATE", "CURRENT_TIME", "EXTRACT", "CHAR_LENGTH", "LOWER", "UPPER", "TRIM",
-    "SUBSTRING", "POSITION", "REPLACE", "CONCAT", "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG",
-    "LEAD", "ABS", "ROUND", "CEIL", "FLOOR",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "COALESCE",
+    "NULLIF",
+    "CAST",
+    "CURRENT_TIMESTAMP",
+    "CURRENT_DATE",
+    "CURRENT_TIME",
+    "EXTRACT",
+    "CHAR_LENGTH",
+    "LOWER",
+    "UPPER",
+    "TRIM",
+    "SUBSTRING",
+    "POSITION",
+    "REPLACE",
+    "CONCAT",
+    "ROW_NUMBER",
+    "RANK",
+    "DENSE_RANK",
+    "LAG",
+    "LEAD",
+    "ABS",
+    "ROUND",
+    "CEIL",
+    "FLOOR",
 ];
 
 impl EditorLanguage for SqlLanguage {
@@ -267,10 +760,12 @@ impl EditorLanguage for SqlLanguage {
                     let args = routine
                         .parameters
                         .iter()
-                        .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
-                            Some(dt) => format!("/* {}: {dt} */", p.name),
-                            None => format!("/* {} */", p.name),
-                        })
+                        .map(
+                            |p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                                Some(dt) => format!("/* {}: {dt} */", p.name),
+                                None => format!("/* {} */", p.name),
+                            },
+                        )
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!("SELECT {qualified}({args});")
@@ -280,10 +775,12 @@ impl EditorLanguage for SqlLanguage {
             let args = routine
                 .parameters
                 .iter()
-                .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
-                    Some(dt) => format!("/* {}: {dt} */", p.name),
-                    None => format!("/* {} */", p.name),
-                })
+                .map(
+                    |p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                        Some(dt) => format!("/* {}: {dt} */", p.name),
+                        None => format!("/* {} */", p.name),
+                    },
+                )
                 .collect::<Vec<_>>()
                 .join(", ");
             match routine.kind {
@@ -463,9 +960,7 @@ pub fn split_semicolon_statements_with_options(
                 block_comment_depth = 1;
                 i += 2;
             }
-            b'E' | b'e'
-                if next == b'\'' && (i == 0 || !is_ident_byte(bytes[i - 1])) =>
-            {
+            b'E' | b'e' if next == b'\'' && (i == 0 || !is_ident_byte(bytes[i - 1])) => {
                 in_single = true;
                 single_allows_backslash = true;
                 i += 2;
@@ -587,7 +1082,9 @@ impl<'a> TableRef<'a> {
     }
 
     fn display_table_name(&self) -> &str {
-        self.table.map(|t| t.name.as_str()).unwrap_or(&self.raw_name)
+        self.table
+            .map(|t| t.name.as_str())
+            .unwrap_or(&self.raw_name)
     }
 }
 
@@ -662,11 +1159,7 @@ pub fn suggest_completions_with_snippets(
 
     let scope = detect_scope(before_word_in_stmt);
 
-    if !is_explicit
-        && word.is_empty()
-        && qualifier.is_none()
-        && !scope.immediately_after_clause
-    {
+    if !is_explicit && word.is_empty() && qualifier.is_none() && !scope.immediately_after_clause {
         return (word_start, Vec::new());
     }
 
@@ -724,7 +1217,8 @@ pub fn suggest_completions_with_snippets(
                             }
                         }
                     }
-                } else if let Some(table) = tables.iter().find(|t| t.name.eq_ignore_ascii_case(qual))
+                } else if let Some(table) =
+                    tables.iter().find(|t| t.name.eq_ignore_ascii_case(qual))
                 {
                     add_qualified_table_columns(&mut ranked, table, &word_lower, language);
                 } else {
@@ -1209,7 +1703,10 @@ fn tokenize_sql(text: &str) -> Vec<SqlToken> {
             i += 1;
             continue;
         }
-        if matches!(b, b'.' | b',' | b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/') {
+        if matches!(
+            b,
+            b'.' | b',' | b'=' | b'<' | b'>' | b'!' | b'+' | b'-' | b'*' | b'/'
+        ) {
             let s = (b as char).to_string();
             tokens.push(SqlToken {
                 text: s.clone(),
@@ -1277,8 +1774,8 @@ fn detect_scope(before_word: &str) -> ScopeInfo {
             };
         }
         if matches!(last.upper.as_str(), "FROM" | "JOIN" | "APPLY") {
-            let is_delete_from = last.upper == "FROM"
-                && prev.is_some_and(|p| !p.quoted && p.upper == "DELETE");
+            let is_delete_from =
+                last.upper == "FROM" && prev.is_some_and(|p| !p.quoted && p.upper == "DELETE");
             return ScopeInfo {
                 scope: ClauseScope::Table {
                     alias_context: !is_delete_from,
@@ -1590,7 +2087,9 @@ fn find_table_references<'a>(
 
             refs.push(TableRef {
                 table: matched_table,
-                cte_columns: matched_cte.map(|(_, cols)| cols.clone()).unwrap_or_default(),
+                cte_columns: matched_cte
+                    .map(|(_, cols)| cols.clone())
+                    .unwrap_or_default(),
                 raw_name: table_name,
                 alias,
             });
@@ -2032,7 +2531,10 @@ fn add_scoped_columns(
 ) {
     let multi = refs.len() > 1;
     for r in refs {
-        let qual = r.alias.as_deref().or_else(|| multi.then_some(r.raw_name.as_str()));
+        let qual = r
+            .alias
+            .as_deref()
+            .or_else(|| multi.then_some(r.raw_name.as_str()));
         let quoted_qual = qual.map(|q| language.quote_identifier(q));
 
         if let Some(table) = r.table {
@@ -2130,11 +2632,7 @@ fn add_target_columns(
                 rank_sort: 0,
                 candidate: CompletionCandidate {
                     label: col.name.clone(),
-                    detail: Some(
-                        col.data_type
-                            .clone()
-                            .unwrap_or_else(|| table.name.clone()),
-                    ),
+                    detail: Some(col.data_type.clone().unwrap_or_else(|| table.name.clone())),
                     insert_text,
                     filter_text: Some(col.name.clone()),
                     kind: CompletionKind::Column,
@@ -2561,8 +3059,7 @@ mod tests {
             DatabaseInfo::inaccessible("secret_db"),
         ];
         let sql = "USE ";
-        let (_, items) =
-            suggest_completions_with_context(sql, sql.len(), &[], &dbs, &lang, false);
+        let (_, items) = suggest_completions_with_context(sql, sql.len(), &[], &dbs, &lang, false);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].insert_text, "[larik_prod]");
     }
@@ -2626,8 +3123,7 @@ mod tests {
         });
         assert_eq!(res.items[0].insert_text, "\"public\".\"orders\" AS \"o\"");
 
-        let sql_join =
-            "SELECT * FROM \"public\".\"customers\" AS \"c\" INNER JOIN \"public\".\"orders\" AS \"o\" ON ";
+        let sql_join = "SELECT * FROM \"public\".\"customers\" AS \"c\" INNER JOIN \"public\".\"orders\" AS \"o\" ON ";
         let res = lang.suggest_completions(&CompletionRequest {
             text: sql_join,
             byte_offset: sql_join.len(),
@@ -2638,7 +3134,10 @@ mod tests {
             clipboard: "",
         });
         assert_eq!(res.items[0].kind, CompletionKind::Join);
-        assert_eq!(res.items[0].insert_text, "\"o\".\"customer_id\" = \"c\".\"id\"");
+        assert_eq!(
+            res.items[0].insert_text,
+            "\"o\".\"customer_id\" = \"c\".\"id\""
+        );
 
         let sql_dot = "SELECT \"o\". FROM \"public\".\"orders\" AS \"o\"";
         let res = lang.suggest_completions(&CompletionRequest {
@@ -2937,7 +3436,10 @@ mod tests {
             .iter()
             .position(|i| i.kind == CompletionKind::Snippet && i.label == "selw")
             .expect("selw snippet matched via name fallback");
-        assert!(where_idx < selw_idx, "WHERE ({where_idx}) must beat selw ({selw_idx})");
+        assert!(
+            where_idx < selw_idx,
+            "WHERE ({where_idx}) must beat selw ({selw_idx})"
+        );
 
         let res_jo = lang.suggest_completions(&CompletionRequest {
             text: "SELECT * FROM dbo.Orders jo",
@@ -2958,7 +3460,10 @@ mod tests {
             .iter()
             .position(|i| i.kind == CompletionKind::Snippet && i.label == "selj")
             .expect("selj snippet matched via name fallback");
-        assert!(join_idx < selj_idx, "JOIN ({join_idx}) must beat selj ({selj_idx})");
+        assert!(
+            join_idx < selj_idx,
+            "JOIN ({join_idx}) must beat selj ({selj_idx})"
+        );
 
         let res_empty = lang.suggest_completions(&CompletionRequest {
             text: "",
@@ -2969,8 +3474,18 @@ mod tests {
             snippets: &snippets,
             clipboard: "42",
         });
-        assert!(res_empty.items.iter().any(|i| i.kind == CompletionKind::Snippet));
-        assert!(res_empty.items.iter().any(|i| i.kind == CompletionKind::Keyword));
+        assert!(
+            res_empty
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Snippet)
+        );
+        assert!(
+            res_empty
+                .items
+                .iter()
+                .any(|i| i.kind == CompletionKind::Keyword)
+        );
         let paste_item = res_empty
             .items
             .iter()
@@ -3069,9 +3584,18 @@ mod tests {
             .iter()
             .position(|i| i.kind == CompletionKind::Table && i.label.contains("UserSelections"))
             .expect("UserSelections table present");
-        assert!(2 < sellers_idx, "snippets must outrank prefix table Sellers");
-        assert!(sellers_idx < select_idx, "prefix table outranks keyword SELECT (C# parity)");
-        assert!(select_idx < user_sel_idx, "prefix keyword outranks substring table UserSelections");
+        assert!(
+            2 < sellers_idx,
+            "snippets must outrank prefix table Sellers"
+        );
+        assert!(
+            sellers_idx < select_idx,
+            "prefix table outranks keyword SELECT (C# parity)"
+        );
+        assert!(
+            select_idx < user_sel_idx,
+            "prefix keyword outranks substring table UserSelections"
+        );
 
         let res_s = lang.suggest_completions(&CompletionRequest {
             text: "s",

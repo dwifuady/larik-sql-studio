@@ -11,13 +11,9 @@ use serde_json::json;
 
 use crate::mcp::{MCP_MAX_STATEMENT_CHARS, McpAccess, mcp_approval_status, truncate_chars};
 use crate::notes::{NoteKind, NoteRecord, capture_anchor, tab_note_anchor};
-use crate::run_log::{
-    normalize_retention_days, run_actor, run_status, truncate_statement,
-};
+use crate::run_log::{normalize_retention_days, run_actor, run_status, truncate_statement};
 use crate::secrets::{SecretBackend, legacy_tauri_secret_target, secret_target};
-use crate::snippets::{
-    SnippetRecord, builtin_catalog, builtin_id, normalize_dialects,
-};
+use crate::snippets::{SnippetRecord, builtin_catalog, builtin_id, normalize_dialects};
 use crate::{
     ArchivedTabState, DEFAULT_AUTO_ARCHIVE_DAYS, MAX_AUTO_ARCHIVE_DAYS, MIN_AUTO_ARCHIVE_DAYS,
     SPACE_COLORS, SpaceState, StudioState, TabGroupState, TabState, ThemePreference, now_rfc3339,
@@ -363,7 +359,9 @@ fn target_already_initialized(conn: &Connection) -> anyhow::Result<bool> {
     }
     if table_exists(conn, "studio_snapshot")? {
         let snap: Option<i64> = conn
-            .query_row("SELECT 1 FROM studio_snapshot WHERE id = 1", [], |r| r.get(0))
+            .query_row("SELECT 1 FROM studio_snapshot WHERE id = 1", [], |r| {
+                r.get(0)
+            })
             .optional()?;
         if snap.is_some() {
             return Ok(true);
@@ -845,9 +843,8 @@ fn write_migrated_data(
 
     for (idx, legacy_space) in data.spaces.into_iter().enumerate() {
         let provider_id = normalize_provider_id(legacy_space.driver.as_deref());
-        let color = non_empty_trimmed(legacy_space.color.as_deref()).unwrap_or_else(|| {
-            SPACE_COLORS[idx % SPACE_COLORS.len()].1.to_string()
-        });
+        let color = non_empty_trimmed(legacy_space.color.as_deref())
+            .unwrap_or_else(|| SPACE_COLORS[idx % SPACE_COLORS.len()].1.to_string());
         let icon = non_empty_trimmed(legacy_space.icon.as_deref());
         let active_database = non_empty_trimmed(legacy_space.database.as_deref());
 
@@ -872,7 +869,11 @@ fn write_migrated_data(
             }
             profile.set(
                 "encrypt",
-                if legacy_space.encrypt { "true" } else { "false" },
+                if legacy_space.encrypt {
+                    "true"
+                } else {
+                    "false"
+                },
             );
             profile.set(
                 "trustServerCertificate",
@@ -1029,11 +1030,13 @@ fn write_migrated_data(
         let color = space_meta.map(|(_, color, _)| color.clone());
 
         if let Some(oid) = orig_id {
-            tab_note_targets.entry(oid).or_insert_with(|| TabNoteTarget {
-                migrated_tab_id: chosen_id.clone(),
-                space_id: arch.space_id.clone(),
-                content: content.clone(),
-            });
+            tab_note_targets
+                .entry(oid)
+                .or_insert_with(|| TabNoteTarget {
+                    migrated_tab_id: chosen_id.clone(),
+                    space_id: arch.space_id.clone(),
+                    content: content.clone(),
+                });
         }
         tab_note_targets
             .entry(arch.id.clone())
@@ -1109,9 +1112,7 @@ fn write_migrated_data(
         .get("mcp_enabled")
         .map(|v| parse_bool(v, false));
 
-    let query_counter = max_query_num
-        .max(report.tabs_migrated as u32)
-        .max(1);
+    let query_counter = max_query_num.max(report.tabs_migrated as u32).max(1);
 
     let snapshot_json = if !spaces.is_empty() {
         let state = StudioState {
@@ -1148,11 +1149,7 @@ fn write_migrated_data(
             tab_note_anchor()
         };
         let created_at = to_rfc3339_utc(note.created_at.as_deref());
-        let updated_at = to_rfc3339_utc(
-            note.updated_at
-                .as_deref()
-                .or(note.created_at.as_deref()),
-        );
+        let updated_at = to_rfc3339_utc(note.updated_at.as_deref().or(note.created_at.as_deref()));
         migrated_notes.push(NoteRecord {
             id: note.id,
             space_id: target.space_id.clone(),
@@ -1172,11 +1169,7 @@ fn write_migrated_data(
     for snip in data.snippets {
         let dialects = parse_drivers_column(snip.drivers.as_deref());
         let created_at = to_sqlite_utc(snip.created_at.as_deref());
-        let updated_at = to_sqlite_utc(
-            snip.updated_at
-                .as_deref()
-                .or(snip.created_at.as_deref()),
-        );
+        let updated_at = to_sqlite_utc(snip.updated_at.as_deref().or(snip.created_at.as_deref()));
 
         if snip.is_builtin {
             let matched = builtins
@@ -1417,7 +1410,9 @@ fn write_migrated_data(
 
     for appr in &data.mcp_approvals {
         let created_at = to_sqlite_utc(appr.ts.as_deref());
-        let is_pending = appr.status.eq_ignore_ascii_case(mcp_approval_status::PENDING);
+        let is_pending = appr
+            .status
+            .eq_ignore_ascii_case(mcp_approval_status::PENDING);
         let status = if is_pending {
             mcp_approval_status::ORPHANED.to_string()
         } else {
@@ -2031,9 +2026,11 @@ mod tests {
 
         let conn = Connection::open(store.db_path()).unwrap();
         let raw_json: String = conn
-            .query_row("SELECT payload FROM studio_snapshot WHERE id = 1", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT payload FROM studio_snapshot WHERE id = 1",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert!(!raw_json.contains("keyring-prod-pw!"));
         assert!(!raw_json.contains("sqlite-fallback-pw"));
@@ -2060,7 +2057,10 @@ mod tests {
         let anchored = tab1_notes.iter().find(|n| n.id == "note-1").unwrap();
         assert!(!anchored.anchor.is_tab);
         assert_eq!(anchored.anchor.line_hint, 2);
-        assert_eq!(anchored.anchor.quote, "SELECT SUM(total) FROM dbo.invoices;");
+        assert_eq!(
+            anchored.anchor.quote,
+            "SELECT SUM(total) FROM dbo.invoices;"
+        );
         let fallback = tab1_notes.iter().find(|n| n.id == "note-2").unwrap();
         assert!(fallback.anchor.is_tab);
 
@@ -2104,10 +2104,8 @@ mod tests {
 
     #[test]
     fn migrates_external_legacy_tauri_db_creates_backup_and_is_idempotent() {
-        let dir = std::env::temp_dir().join(format!(
-            "larik_migration_ext_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("larik_migration_ext_{}", uuid::Uuid::new_v4()));
         let legacy_dir = dir.join("legacy-tauri");
         let new_dir = dir.join("new-studio");
         std::fs::create_dir_all(&legacy_dir).unwrap();
@@ -2118,7 +2116,10 @@ mod tests {
 
         let secrets = Arc::new(InMemorySecretBackend::new());
         secrets
-            .set(&legacy_tauri_secret_target("space-prod"), "keyring-prod-pw!")
+            .set(
+                &legacy_tauri_secret_target("space-prod"),
+                "keyring-prod-pw!",
+            )
             .unwrap();
 
         let target_db = new_dir.join("studio.db");
@@ -2136,12 +2137,9 @@ mod tests {
         assert!(backup_path.is_file());
         assert!(legacy_db.is_file());
 
-        let store2 = StudioStore::open_at_with_secrets_and_legacy(
-            target_db,
-            secrets.clone(),
-            &[legacy_db],
-        )
-        .unwrap();
+        let store2 =
+            StudioStore::open_at_with_secrets_and_legacy(target_db, secrets.clone(), &[legacy_db])
+                .unwrap();
         assert_full_migration_state(&store2, &secrets, &catalog);
         assert!(!new_dir.join("larik.tauri-backup-1.db").exists());
 
@@ -2150,10 +2148,8 @@ mod tests {
 
     #[test]
     fn migrates_in_place_legacy_tauri_db_upgrades_schema_and_creates_backup() {
-        let dir = std::env::temp_dir().join(format!(
-            "larik_migration_inplace_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("larik_migration_inplace_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let db_path = dir.join("larik.db");
@@ -2161,7 +2157,10 @@ mod tests {
 
         let secrets = Arc::new(InMemorySecretBackend::new());
         secrets
-            .set(&legacy_tauri_secret_target("space-prod"), "keyring-prod-pw!")
+            .set(
+                &legacy_tauri_secret_target("space-prod"),
+                "keyring-prod-pw!",
+            )
             .unwrap();
 
         let store = StudioStore::open_at_with_secrets(db_path.clone(), secrets.clone()).unwrap();
@@ -2180,10 +2179,8 @@ mod tests {
 
     #[test]
     fn does_not_clobber_existing_studio_database() {
-        let dir = std::env::temp_dir().join(format!(
-            "larik_migration_noclub_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("larik_migration_noclub_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
         let catalog = test_catalog();
@@ -2198,12 +2195,8 @@ mod tests {
         let legacy_db = dir.join("larik.db");
         create_legacy_tauri_fixture(&legacy_db);
 
-        let reopened = StudioStore::open_at_with_secrets_and_legacy(
-            target_db,
-            secrets,
-            &[legacy_db],
-        )
-        .unwrap();
+        let reopened =
+            StudioStore::open_at_with_secrets_and_legacy(target_db, secrets, &[legacy_db]).unwrap();
         let loaded = reopened.load(&catalog);
         assert_eq!(loaded.spaces[0].name, "Existing GPUI Space");
         assert!(!dir.join("larik.tauri-backup.db").exists());
@@ -2214,10 +2207,7 @@ mod tests {
     #[test]
     fn decodes_keyring_v3_utf16le_password_blob() {
         let password = "P@ssw0rd!—SQL";
-        let utf16_bytes: Vec<u8> = password
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let utf16_bytes: Vec<u8> = password.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(decode_legacy_keyring_blob(&utf16_bytes).unwrap(), password);
 
         let mut with_nul = utf16_bytes.clone();

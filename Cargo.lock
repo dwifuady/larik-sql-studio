@@ -3810,6 +3810,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "studio-core",
  "tokio",
  "uuid",
  "windows-sys 0.61.2",
@@ -3838,6 +3839,7 @@ dependencies = [
  "larik-provider-postgres",
  "serde",
  "serde_json",
+ "studio-mcp",
  "tokio",
  "uuid",
 ]
@@ -3908,23 +3910,13 @@ dependencies = [
  "larik-provider-mongodb",
  "larik-provider-mssql",
  "larik-provider-postgres",
- "larik-update",
  "lsp-types",
  "serde_json",
+ "studio-core",
+ "studio-shell",
+ "studio-update",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "larik-update"
-version = "0.11.6"
-dependencies = [
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ureq",
- "winreg",
- "zip",
 ]
 
 [[package]]
@@ -7109,6 +7101,48 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "studio-core"
+version = "0.1.0"
+source = "git+https://github.com/dwifuady/studio-shell.git?tag=v0.1.0#74456b348a580c477957683c784f17eaf011f971"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "studio-mcp"
+version = "0.1.0"
+source = "git+https://github.com/dwifuady/studio-shell.git?tag=v0.1.0#74456b348a580c477957683c784f17eaf011f971"
+dependencies = [
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "studio-shell"
+version = "0.1.0"
+source = "git+https://github.com/dwifuady/studio-shell.git?tag=v0.1.0#74456b348a580c477957683c784f17eaf011f971"
+dependencies = [
+ "gpui-kit",
+ "serde_json",
+ "studio-core",
+ "studio-update",
+ "tokio",
+]
+
+[[package]]
+name = "studio-update"
+version = "0.1.0"
+source = "git+https://github.com/dwifuady/studio-shell.git?tag=v0.1.0#74456b348a580c477957683c784f17eaf011f971"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
+ "winreg",
+ "zip",
 ]
 
 [[package]]

@@ -12,43 +12,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use larik_data::{ConnectionProfile, ProviderCatalog};
-
-pub const SPACE_COLORS: &[(&str, &str)] = &[
-    ("Sky Blue", "#82B7F8"),
-    ("Indigo", "#6366F1"),
-    ("Emerald", "#10B981"),
-    ("Amber", "#F59E0B"),
-    ("Coral", "#F27B5E"),
-    ("Rose", "#F43F5E"),
-    ("Sky", "#0EA5E9"),
-    ("Violet", "#A855F7"),
-    ("Cobalt", "#3B82F6"),
-    ("Teal", "#14B8A6"),
-    ("Mint", "#34D399"),
-    ("Lime", "#84CC16"),
-    ("Tangerine", "#FB923C"),
-    ("Pink", "#EC4899"),
-    ("Lavender", "#C084FC"),
-    ("Slate", "#64748B"),
-];
+pub use studio_core::{SPACE_COLORS, ThemePreference, WindowMode, WindowPlacementState};
 
 pub const DEFAULT_AUTO_ARCHIVE_DAYS: u32 = 30;
 pub const MIN_AUTO_ARCHIVE_DAYS: u32 = 1;
 pub const MAX_AUTO_ARCHIVE_DAYS: u32 = 3650;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ThemePreference {
-    System,
-    Dark,
-    Light,
-}
-
-impl Default for ThemePreference {
-    fn default() -> Self {
-        Self::Dark
-    }
-}
 
 pub fn now_rfc3339() -> String {
     Utc::now().to_rfc3339()
@@ -167,27 +135,6 @@ fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WindowMode {
-    #[default]
-    Windowed,
-    Maximized,
-    Fullscreen,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WindowPlacementState {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-    #[serde(default)]
-    pub mode: WindowMode,
-    #[serde(default)]
-    pub display_uuid: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StudioState {
     pub spaces: Vec<SpaceState>,
@@ -283,7 +230,8 @@ FROM dbo.products p;\n"
                     id: mssql_tab_id,
                     title: "Server Info".into(),
                     database: None,
-                    content: "-- Connect this workspace from the rail, then press Ctrl+Enter or F5\n\
+                    content:
+                        "-- Connect this workspace from the rail, then press Ctrl+Enter or F5\n\
 SELECT\n\
     @@SERVERNAME AS server_name,\n\
     DB_NAME() AS current_database,\n\
@@ -292,7 +240,7 @@ SELECT\n\
 SELECT TOP 20 name, database_id, state_desc, create_date\n\
 FROM sys.databases\n\
 ORDER BY name;\n"
-                        .into(),
+                            .into(),
                     is_pinned: false,
                     group_id: None,
                     last_accessed_at: now,
@@ -772,7 +720,12 @@ impl SpaceState {
             if tab.group_id.is_some() || tab.is_pinned {
                 continue;
             }
-            if let Some(db) = tab.database.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(db) = tab
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let key = db.to_ascii_lowercase();
                 if owned.contains(&key) {
                     continue;
@@ -805,7 +758,12 @@ impl SpaceState {
             if tab.group_id.is_some() || tab.is_pinned {
                 continue;
             }
-            if let Some(db) = tab.database.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(db) = tab
+                .database
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let key = db.to_ascii_lowercase();
                 if owned.contains(&key) {
                     continue;
@@ -965,7 +923,12 @@ mod tests {
 
         assert!(space.undo_grouping(&created));
         assert!(space.groups.is_empty());
-        assert!(space.tabs.iter().all(|t| t.group_id.is_none() && !t.is_pinned));
+        assert!(
+            space
+                .tabs
+                .iter()
+                .all(|t| t.group_id.is_none() && !t.is_pinned)
+        );
     }
 
     #[test]

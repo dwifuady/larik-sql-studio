@@ -11,10 +11,11 @@ use larik_core::ThemePreference;
 use larik_data::{ConnectionState, DatabaseInfo};
 
 use crate::history_page::HistorySegment;
-use crate::motion::animate_card_enter;
 use crate::settings_page::SettingsSection;
 use crate::studio::StudioView;
 use crate::theme::{ArcSpaceTheme, StudioPalette, parse_hex_color};
+use studio_shell::motion::animate_card_enter;
+use studio_shell::palette::{child_index_for_sectioned_item, score_palette_match};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CommandPaletteMode {
@@ -259,78 +260,13 @@ pub fn expand_snippet_body(body: &str) -> String {
     out
 }
 
-fn fuzzy_subsequence_score(query: &str, haystack: &str) -> Option<i32> {
-    let mut q_chars = query.chars().peekable();
-    let mut matched = 0i32;
-    let mut streak = 0i32;
-    let mut bonus = 0i32;
-    let mut prev_sep = true;
-    for ch in haystack.chars() {
-        if let Some(&q) = q_chars.peek() {
-            if ch == q {
-                q_chars.next();
-                matched += 1;
-                streak += 1;
-                bonus += streak * 4;
-                if prev_sep {
-                    bonus += 12;
-                }
-            } else {
-                streak = 0;
-            }
-        }
-        prev_sep = !ch.is_alphanumeric();
-    }
-    if q_chars.peek().is_none() && matched > 0 {
-        Some(140 + bonus.min(120))
-    } else {
-        None
-    }
-}
-
 fn score_item(query_lower: &str, item: &PaletteItem) -> Option<i32> {
-    if query_lower.is_empty() {
-        return Some(100);
-    }
-    let title_lower = item.title.to_ascii_lowercase();
-    let sub_lower = item
-        .subtitle
-        .as_deref()
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let kw_lower = item.keywords.to_ascii_lowercase();
-
-    if title_lower == query_lower {
-        return Some(1000);
-    }
-    if title_lower.starts_with(query_lower) {
-        return Some(780);
-    }
-    if title_lower
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|word| word.starts_with(query_lower))
-    {
-        return Some(620);
-    }
-    if title_lower.contains(query_lower) {
-        return Some(480);
-    }
-
-    let tokens: Vec<&str> = query_lower.split_whitespace().collect();
-    if tokens.len() > 1 {
-        let combined = format!("{title_lower} {sub_lower} {kw_lower}");
-        if tokens.iter().all(|tok| combined.contains(tok)) {
-            return Some(380);
-        }
-    }
-
-    if sub_lower.contains(query_lower) {
-        return Some(280);
-    }
-    if kw_lower.contains(query_lower) {
-        return Some(240);
-    }
-    fuzzy_subsequence_score(query_lower, &title_lower)
+    score_palette_match(
+        query_lower,
+        &item.title,
+        item.subtitle.as_deref(),
+        &item.keywords,
+    )
 }
 
 fn build_new_tab_db_items(snapshot: &PaletteSnapshot) -> Vec<PaletteItem> {
@@ -1278,9 +1214,9 @@ pub fn initial_palette_selection(
 ) -> Option<usize> {
     if query_lower.is_empty()
         && mode == CommandPaletteMode::NewTab
-        && let Some(ix) = items
-            .iter()
-            .position(|it| it.enabled && it.section == PaletteSection::NewTabDatabases && it.is_current)
+        && let Some(ix) = items.iter().position(|it| {
+            it.enabled && it.section == PaletteSection::NewTabDatabases && it.is_current
+        })
     {
         return Some(ix);
     }
@@ -1302,15 +1238,7 @@ pub fn resolve_palette_selection(
 }
 
 pub fn child_index_for_item(items: &[PaletteItem], item_index: usize) -> usize {
-    let mut headers = 0usize;
-    let mut last_section: Option<PaletteSection> = None;
-    for item in items.iter().take(item_index + 1) {
-        if last_section != Some(item.section) {
-            headers += 1;
-            last_section = Some(item.section);
-        }
-    }
-    item_index + headers
+    child_index_for_sectioned_item(items.iter().map(|item| item.section), item_index)
 }
 
 pub fn step_palette_selection(
@@ -1444,7 +1372,10 @@ pub fn render_command_palette(
                             let is_active = effective_scope == scope;
                             let is_manual = active_scope == scope;
                             h_flex()
-                                .id(SharedString::from(format!("palette-scope-{}", scope.label())))
+                                .id(SharedString::from(format!(
+                                    "palette-scope-{}",
+                                    scope.label()
+                                )))
                                 .px(px(9.0))
                                 .py(px(4.0))
                                 .rounded(px(8.0))
@@ -1461,8 +1392,9 @@ pub fn render_command_palette(
                                     el.bg(arc.space_accent_soft).text_color(arc.space_accent)
                                 })
                                 .when(!is_active, |el| {
-                                    el.text_color(palette.text_muted)
-                                        .hover(|s| s.bg(arc.palette_surface).text_color(palette.text_primary))
+                                    el.text_color(palette.text_muted).hover(|s| {
+                                        s.bg(arc.palette_surface).text_color(palette.text_primary)
+                                    })
                                 })
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     let target = if is_manual && scope != PaletteScope::All {
@@ -1473,12 +1405,7 @@ pub fn render_command_palette(
                                     this.set_command_palette_scope(target, window, cx);
                                 }))
                                 .when_some(scope.prefix_hint(), |row, hint| {
-                                    row.child(
-                                        div()
-                                            .text_size(px(10.5))
-                                            .opacity(0.65)
-                                            .child(hint),
-                                    )
+                                    row.child(div().text_size(px(10.5)).opacity(0.65).child(hint))
                                 })
                                 .child(scope.label())
                         })),
@@ -1561,9 +1488,7 @@ pub fn render_command_palette(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(10.0))
-                                        .when(is_selected, |row| {
-                                            row.bg(arc.palette_selected_bg)
-                                        })
+                                        .when(is_selected, |row| row.bg(arc.palette_selected_bg))
                                         .when(enabled && !is_selected, |row| {
                                             row.cursor_pointer()
                                                 .hover(|s| s.bg(arc.palette_surface))
@@ -1817,42 +1742,79 @@ mod tests {
             PaletteAction::NewTabForDatabase(Some("larik_prod".to_string()))
         );
         assert!(items.iter().any(|i| i.action == PaletteAction::ToggleRail));
-        assert!(items.iter().any(|i| i.action == PaletteAction::ToggleResultsPane));
-        assert!(items.iter().any(|i| i.action == PaletteAction::OpenSettingsSection(SettingsSection::Snippets)));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.action == PaletteAction::ToggleResultsPane)
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.action == PaletteAction::OpenSettingsSection(SettingsSection::Snippets))
+        );
     }
 
     #[test]
     fn all_in_one_search_finds_sidebar_results_settings_snippets_and_databases() {
         let snap = sample_snapshot();
 
-        let sidebar_hits =
-            build_palette_items(&snap, CommandPaletteMode::NewTab, PaletteScope::All, "hide sidebar");
+        let sidebar_hits = build_palette_items(
+            &snap,
+            CommandPaletteMode::NewTab,
+            PaletteScope::All,
+            "hide sidebar",
+        );
         assert_eq!(sidebar_hits[0].action, PaletteAction::ToggleRail);
 
-        let results_hits =
-            build_palette_items(&snap, CommandPaletteMode::NewTab, PaletteScope::All, "results pane");
+        let results_hits = build_palette_items(
+            &snap,
+            CommandPaletteMode::NewTab,
+            PaletteScope::All,
+            "results pane",
+        );
         assert_eq!(results_hits[0].action, PaletteAction::ToggleResultsPane);
 
         let snippet_hits =
             build_palette_items(&snap, CommandPaletteMode::NewTab, PaletteScope::All, "/sel");
-        assert!(snippet_hits.iter().any(|i| matches!(i.action, PaletteAction::InsertSnippet { .. })));
+        assert!(
+            snippet_hits
+                .iter()
+                .any(|i| matches!(i.action, PaletteAction::InsertSnippet { .. }))
+        );
 
-        let db_hits =
-            build_palette_items(&snap, CommandPaletteMode::Commands, PaletteScope::All, "@analy");
-        assert!(db_hits
-            .iter()
-            .any(|i| i.action == PaletteAction::NewTabForDatabase(Some("analytics".to_string()))));
+        let db_hits = build_palette_items(
+            &snap,
+            CommandPaletteMode::Commands,
+            PaletteScope::All,
+            "@analy",
+        );
+        assert!(
+            db_hits.iter().any(
+                |i| i.action == PaletteAction::NewTabForDatabase(Some("analytics".to_string()))
+            )
+        );
     }
 
     #[test]
     fn navigation_skips_disabled_items_and_wraps() {
         let snap = sample_snapshot();
-        let items = build_palette_items(&snap, CommandPaletteMode::NewTab, PaletteScope::Databases, "");
+        let items = build_palette_items(
+            &snap,
+            CommandPaletteMode::NewTab,
+            PaletteScope::Databases,
+            "",
+        );
         assert!(!items[0].enabled);
         let first = initial_palette_selection(&items, CommandPaletteMode::NewTab, "");
         assert_eq!(first, Some(2));
-        assert_eq!(step_palette_selection(&items, Some(1), -1), Some(items.len() - 1));
-        assert_eq!(step_palette_selection(&items, Some(items.len() - 1), 1), Some(1));
+        assert_eq!(
+            step_palette_selection(&items, Some(1), -1),
+            Some(items.len() - 1)
+        );
+        assert_eq!(
+            step_palette_selection(&items, Some(items.len() - 1), 1),
+            Some(1)
+        );
     }
 
     #[test]
@@ -1861,10 +1823,7 @@ mod tests {
             expand_snippet_body("SELECT * FROM ${1:dbo.users} WHERE id = $2${cursor};"),
             "SELECT * FROM dbo.users WHERE id = ;"
         );
-        assert_eq!(
-            expand_snippet_body("SELECT 1${cursor}"),
-            "SELECT 1"
-        );
+        assert_eq!(expand_snippet_body("SELECT 1${cursor}"), "SELECT 1");
     }
 
     #[test]

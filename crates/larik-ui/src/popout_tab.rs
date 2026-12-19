@@ -20,11 +20,11 @@ use gpui_kit::{
     Styled as _, Subscription, WeakEntity, Window, WindowControlArea, div, img, px, rgb,
     transparent_black,
 };
+use larik_core::ThemePreference;
 use larik_core::run_log::{RunLogRecord, run_status};
 use larik_core::session::SessionManager;
 use larik_core::snippets::{SnippetRecord, snippets_for_dialect};
 use larik_core::store::StudioStore;
-use larik_core::ThemePreference;
 use larik_data::sql_language::SqlLanguage;
 use larik_data::{
     ConnectionProfile, ConnectionState, DatabaseInfo, ProviderCatalog, QueryExecutionOptions,
@@ -36,7 +36,6 @@ use crate::grid_autoscroll::{
     AutoscrollMoveOutcome, GridAutoscrollState, render_grid_autoscroll_overlay,
     start_grid_autoscroll, tick_grid_autoscroll,
 };
-use crate::motion::animate_positioned_card_enter;
 use crate::result_grid::ResultGridState;
 use crate::results_table::ResultTableDelegate;
 use crate::studio::{
@@ -46,7 +45,8 @@ use crate::studio::{
     ToggleResults,
 };
 use crate::theme::{ArcSpaceTheme, StudioPalette, parse_hex_color};
-use crate::window_title_bar::render_window_controls;
+use studio_shell::motion::animate_positioned_card_enter;
+use studio_shell::window::render_window_controls;
 
 #[derive(Clone)]
 pub(crate) struct PopoutLiveContext {
@@ -123,7 +123,9 @@ impl PopoutTabView {
         let editor_state = cx.new(|cx| {
             let mut ed = EditorState::new(window, cx)
                 .language("sql")
-                .placeholder("-- Write SQL here. Ctrl+Enter runs statement under caret, F5 runs all.")
+                .placeholder(
+                    "-- Write SQL here. Ctrl+Enter runs statement under caret, F5 runs all.",
+                )
                 .default_value(init.initial_sql);
             ed.lsp_mut().completion_provider = Some(Rc::new(SqlCompletionProvider::new(
                 provider_ref,
@@ -133,7 +135,8 @@ impl PopoutTabView {
         });
         editor_state.update(cx, |ed, cx| ed.focus(window, cx));
 
-        let editor_cursor_view = cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
+        let editor_cursor_view =
+            cx.new(|cx| EditorCursorPositionView::new(editor_state.clone(), cx));
 
         let _editor_sub = cx.subscribe(&editor_state, |this, _entity, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -282,7 +285,8 @@ impl PopoutTabView {
 
         let delegate = ResultTableDelegate::from_result(Arc::clone(result));
         let table = cx.new(|cx| ResultGridState::new(delegate, window, cx));
-        self.result_tables.insert(result_id.to_string(), table.clone());
+        self.result_tables
+            .insert(result_id.to_string(), table.clone());
         table
     }
 
@@ -309,12 +313,7 @@ impl PopoutTabView {
         cx.notify();
     }
 
-    fn run_query(
-        &mut self,
-        statement_at_caret: bool,
-        append_result: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_query(&mut self, statement_at_caret: bool, append_result: bool, cx: &mut Context<Self>) {
         let ctx = self.live_context(cx);
         self.fallback_context = ctx.clone();
 
@@ -344,18 +343,17 @@ impl PopoutTabView {
             .map(|p| p.editor_language())
             .unwrap_or_else(|| Arc::new(SqlLanguage::tsql()));
 
-        let sql_to_run = if selected_range.start < selected_range.end
-            && selected_range.end <= full_sql.len()
-        {
-            full_sql[selected_range].to_string()
-        } else if statement_at_caret {
-            language
-                .statement_at(&full_sql, cursor_offset)
-                .map(|s| s.text)
-                .unwrap_or(full_sql)
-        } else {
-            full_sql
-        };
+        let sql_to_run =
+            if selected_range.start < selected_range.end && selected_range.end <= full_sql.len() {
+                full_sql[selected_range].to_string()
+            } else if statement_at_caret {
+                language
+                    .statement_at(&full_sql, cursor_offset)
+                    .map(|s| s.text)
+                    .unwrap_or(full_sql)
+            } else {
+                full_sql
+            };
 
         self.flush_editor_sync(cx);
         let tab_id = self.tab_id.clone();
@@ -678,8 +676,8 @@ impl PopoutTabView {
                                     && active_result_id == Some(item.id.as_str());
                                 let is_err = item.result.is_error;
                                 let detail = item.detail_label();
-                                let show_detail = !detail.is_empty()
-                                    && !detail.eq_ignore_ascii_case(&item.title);
+                                let show_detail =
+                                    !detail.is_empty() && !detail.eq_ignore_ascii_case(&item.title);
                                 let item_id_click = item.id.clone();
                                 let item_id_mid = item.id.clone();
                                 let item_id_close = item.id.clone();
@@ -712,10 +710,7 @@ impl PopoutTabView {
                                     }))
                                     .when(is_err, |d| {
                                         d.child(
-                                            div()
-                                                .size(px(6.0))
-                                                .rounded_full()
-                                                .bg(palette.danger),
+                                            div().size(px(6.0)).rounded_full().bg(palette.danger),
                                         )
                                     })
                                     .child(
@@ -946,9 +941,8 @@ impl PopoutTabView {
                             )
                             .into_any_element()
                     } else if let Some(table_state) = active_table_state {
-                        let result_id_autoscroll = active_item
-                            .map(|item| item.id.clone())
-                            .unwrap_or_default();
+                        let result_id_autoscroll =
+                            active_item.map(|item| item.id.clone()).unwrap_or_default();
                         let table_for_autoscroll = table_state.clone();
                         div()
                             .id(SharedString::from(format!(
@@ -958,18 +952,16 @@ impl PopoutTabView {
                             .overflow_hidden()
                             .on_mouse_down(
                                 MouseButton::Middle,
-                                cx.listener(
-                                    move |this, event: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.start_result_grid_autoscroll(
-                                            result_id_autoscroll.clone(),
-                                            table_for_autoscroll.clone(),
-                                            event.position,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.start_result_grid_autoscroll(
+                                        result_id_autoscroll.clone(),
+                                        table_for_autoscroll.clone(),
+                                        event.position,
+                                        window,
+                                        cx,
+                                    );
+                                }),
                             )
                             .child(table_state.clone())
                             .into_any_element()
@@ -987,7 +979,10 @@ impl PopoutTabView {
                             .children(if res.messages.is_empty() {
                                 vec![div().child(res.message.clone())]
                             } else {
-                                res.messages.iter().map(|m| div().child(m.clone())).collect()
+                                res.messages
+                                    .iter()
+                                    .map(|m| div().child(m.clone()))
+                                    .collect()
                             })
                             .into_any_element()
                     }
@@ -1098,19 +1093,21 @@ impl Render for PopoutTabView {
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
                 this.dock_back(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
-                if this.editor_state.read(cx).completion_menu_state().open {
-                    window.dispatch_action(
-                        Box::new(Enter {
-                            secondary: false,
-                            shift: false,
-                        }),
-                        cx,
-                    );
-                } else {
-                    window.dispatch_action(Box::new(IndentInline), cx);
-                }
-            }))
+            .on_action(
+                cx.listener(|this, _: &AcceptCompletionOrIndent, window, cx| {
+                    if this.editor_state.read(cx).completion_menu_state().open {
+                        window.dispatch_action(
+                            Box::new(Enter {
+                                secondary: false,
+                                shift: false,
+                            }),
+                            cx,
+                        );
+                    } else {
+                        window.dispatch_action(Box::new(IndentInline), cx);
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _: &DismissModal, _, cx| {
                 if this.grid_autoscroll.is_some() {
                     this.cancel_result_grid_autoscroll(cx);
@@ -1358,9 +1355,7 @@ impl Render for PopoutTabView {
                                                 .items_center()
                                                 .justify_center()
                                                 .cursor_pointer()
-                                                .when(show_results, |d| {
-                                                    d.bg(arc.space_accent_soft)
-                                                })
+                                                .when(show_results, |d| d.bg(arc.space_accent_soft))
                                                 .hover(|s| s.bg(palette.subtle_hover))
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.toggle_results_pane(cx);
@@ -1478,18 +1473,16 @@ impl Render for PopoutTabView {
                                             ),
                                         ),
                                     )
-                                    .child(
-                                        resizable_panel().size(px(280.0)).child(
-                                            div().size_full().pt(px(5.0)).child(
-                                                self.render_results_pane(
-                                                    active_table_state.as_ref(),
-                                                    arc,
-                                                    palette,
-                                                    cx,
-                                                ),
+                                    .child(resizable_panel().size(px(280.0)).child(
+                                        div().size_full().pt(px(5.0)).child(
+                                            self.render_results_pane(
+                                                active_table_state.as_ref(),
+                                                arc,
+                                                palette,
+                                                cx,
                                             ),
                                         ),
-                                    )
+                                    ))
                                     .into_any_element()
                             } else {
                                 div()

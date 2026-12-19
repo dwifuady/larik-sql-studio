@@ -114,9 +114,7 @@ fn try_strip(sql: &str) -> Option<String> {
             }
         }
 
-        if (ch == 'E' || ch == 'e')
-            && next == Some('\'')
-            && (i == 0 || !is_word_part(chars[i - 1]))
+        if (ch == 'E' || ch == 'e') && next == Some('\'') && (i == 0 || !is_word_part(chars[i - 1]))
         {
             i += 2;
             let mut closed = false;
@@ -344,26 +342,9 @@ pub const POSTGRES_READ_ONLY_RULES: ReadOnlyKeywordRules = ReadOnlyKeywordRules 
 pub const DEMO_READ_ONLY_RULES: ReadOnlyKeywordRules = ReadOnlyKeywordRules {
     leading_keywords: &["select", "with"],
     denied_keywords: &[
-        "insert",
-        "update",
-        "delete",
-        "merge",
-        "into",
-        "exec",
-        "execute",
-        "create",
-        "alter",
-        "drop",
-        "truncate",
-        "grant",
-        "revoke",
-        "set",
-        "use",
-        "begin",
-        "commit",
-        "rollback",
-        "declare",
-        "print",
+        "insert", "update", "delete", "merge", "into", "exec", "execute", "create", "alter",
+        "drop", "truncate", "grant", "revoke", "set", "use", "begin", "commit", "rollback",
+        "declare", "print",
     ],
     denied_prefixes: &[],
 };

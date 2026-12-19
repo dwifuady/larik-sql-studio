@@ -78,9 +78,11 @@ impl ConnectionProfile {
 
     pub fn get_bool(&self, key: &str, fallback: bool) -> bool {
         self.get_non_empty(key)
-            .and_then(|v| v.eq_ignore_ascii_case("true").then_some(true).or_else(|| {
-                v.eq_ignore_ascii_case("false").then_some(false)
-            }))
+            .and_then(|v| {
+                v.eq_ignore_ascii_case("true")
+                    .then_some(true)
+                    .or_else(|| v.eq_ignore_ascii_case("false").then_some(false))
+            })
             .unwrap_or(fallback)
     }
 
@@ -182,7 +184,11 @@ impl DatabaseInfo {
         dbs.sort_by(|a, b| {
             b.is_accessible
                 .cmp(&a.is_accessible)
-                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+                .then_with(|| {
+                    a.name
+                        .to_ascii_lowercase()
+                        .cmp(&b.name.to_ascii_lowercase())
+                })
                 .then_with(|| a.name.cmp(&b.name))
         });
     }
@@ -552,10 +558,12 @@ pub trait EditorLanguage: Send + Sync {
         let args = routine
             .parameters
             .iter()
-            .map(|p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
-                Some(dt) => format!("/* {}: {dt} */", p.name),
-                None => format!("/* {} */", p.name),
-            })
+            .map(
+                |p| match p.data_type.as_deref().filter(|t| !t.trim().is_empty()) {
+                    Some(dt) => format!("/* {}: {dt} */", p.name),
+                    None => format!("/* {} */", p.name),
+                },
+            )
             .collect::<Vec<_>>()
             .join(", ");
         match routine.kind {
@@ -571,7 +579,8 @@ pub trait EditorLanguage: Send + Sync {
         fk: &ForeignKeySchema,
     ) -> String {
         let source = self.qualified_identifier(source_schema, source_table);
-        let target = self.qualified_identifier(fk.referenced_schema.as_deref(), &fk.referenced_table);
+        let target =
+            self.qualified_identifier(fk.referenced_schema.as_deref(), &fk.referenced_table);
         format!(
             "INNER JOIN {target} ON {source}.{} = {target}.{}",
             self.quote_identifier(&fk.column),
@@ -621,7 +630,10 @@ pub trait DatabaseConnection: Send + Sync {
 
     async fn get_schema(&mut self, database: Option<&str>) -> anyhow::Result<Vec<TableSchema>>;
 
-    async fn get_routines(&mut self, _database: Option<&str>) -> anyhow::Result<Vec<RoutineSchema>> {
+    async fn get_routines(
+        &mut self,
+        _database: Option<&str>,
+    ) -> anyhow::Result<Vec<RoutineSchema>> {
         Ok(Vec::new())
     }
 
@@ -651,11 +663,7 @@ pub trait DatabaseConnection: Send + Sync {
         None
     }
 
-    async fn execute_dml(
-        &mut self,
-        sql: &str,
-        database: Option<&str>,
-    ) -> anyhow::Result<u64> {
+    async fn execute_dml(&mut self, sql: &str, database: Option<&str>) -> anyhow::Result<u64> {
         let results = self
             .execute_batch(sql, database, &QueryExecutionOptions::default())
             .await?;
@@ -874,10 +882,7 @@ mod tests {
             clipboard: "",
         });
         assert_eq!(col_res.items.len(), 1);
-        assert_eq!(
-            col_res.items[0].insert_text,
-            "db.getCollection(\"orders\")"
-        );
+        assert_eq!(col_res.items[0].insert_text, "db.getCollection(\"orders\")");
     }
 
     #[test]
@@ -906,7 +911,10 @@ mod tests {
 
         let selw = expand_snippet("SELECT * FROM ${1:table} WHERE ${cursor}", "");
         assert_eq!(selw.text, "SELECT * FROM table WHERE ");
-        assert_eq!(selw.selection, Some(("SELECT * FROM ".len(), "table".len())));
+        assert_eq!(
+            selw.selection,
+            Some(("SELECT * FROM ".len(), "table".len()))
+        );
         assert_eq!(selw.caret_offset, "SELECT * FROM table WHERE ".len());
 
         let unknown = expand_snippet("SELECT ${foo}, ${bar FROM ${unclosed", "");
@@ -938,7 +946,9 @@ mod tests {
             "CREATE OR ALTER PROCEDURE dbo.p AS SELECT 1;"
         );
         assert_eq!(
-            script_as_alter("CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"),
+            script_as_alter(
+                "CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"
+            ),
             "CREATE OR REPLACE FUNCTION public.f() RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;"
         );
         assert_eq!(

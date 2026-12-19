@@ -48,16 +48,16 @@ impl SnippetsPageState {
         window: &mut Window,
         cx: &mut Context<StudioView>,
     ) -> Self {
-        let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search trigger, name or SQL...")
-        });
+        let search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search trigger, name or SQL..."));
         let _search_sub = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
             }
         });
 
-        let trigger_input = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. sel, ins, myq"));
+        let trigger_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. sel, ins, myq"));
         let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("SELECT statement"));
         let category_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Select, Insert, DDL..."));
@@ -233,7 +233,12 @@ impl SnippetsPageState {
     pub fn categories(&self) -> Vec<String> {
         let mut set = BTreeSet::new();
         for s in &self.snippets {
-            if let Some(cat) = s.category.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            if let Some(cat) = s
+                .category
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
                 set.insert(cat.to_string());
             }
         }
@@ -241,7 +246,12 @@ impl SnippetsPageState {
     }
 
     pub fn filtered_snippets(&self, cx: &App) -> Vec<&SnippetRecord> {
-        let query = self.search_input.read(cx).value().trim().to_ascii_lowercase();
+        let query = self
+            .search_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_ascii_lowercase();
         let cat = self.category_filter.as_deref();
 
         self.snippets
@@ -381,13 +391,9 @@ pub fn render_snippets_section(
                                 .border_color(palette.card_border)
                                 .items_center()
                                 .gap_1p5()
-                                .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&page.search_input)
-                                            .small()
-                                            .appearance(false),
-                                    ),
-                                )
+                                .child(div().flex_1().min_w_0().child(
+                                    Input::new(&page.search_input).small().appearance(false),
+                                ))
                                 .when(search_non_empty, |el| {
                                     el.child(
                                         Button::new("snippets-search-clear")
@@ -765,16 +771,13 @@ fn render_snippet_editor(
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(palette.text_secondary)
-                                .child(if page.editing_enabled {
-                                    "Enabled"
-                                } else {
-                                    "Disabled"
-                                }),
-                        )
+                        .child(div().text_xs().text_color(palette.text_secondary).child(
+                            if page.editing_enabled {
+                                "Enabled"
+                            } else {
+                                "Disabled"
+                            },
+                        ))
                         .child(
                             Switch::new("snippet-enabled-switch")
                                 .checked(page.editing_enabled)
@@ -904,7 +907,9 @@ fn render_snippet_editor(
                     div()
                         .text_size(px(10.5))
                         .text_color(palette.text_muted)
-                        .child("Leave all unchecked (All dialects) to suggest in every SQL dialect."),
+                        .child(
+                            "Leave all unchecked (All dialects) to suggest in every SQL dialect.",
+                        ),
                 ),
         )
         .child(
@@ -1102,10 +1107,7 @@ fn token_chip(
         .text_size(px(10.5))
         .text_color(palette.text_secondary)
         .cursor_pointer()
-        .hover(|s| {
-            s.bg(palette.subtle_hover)
-                .text_color(palette.text_primary)
-        })
+        .hover(|s| s.bg(palette.subtle_hover).text_color(palette.text_primary))
         .on_click(cx.listener(move |this, _, window, cx| {
             if let Some(p) = this.settings_snippets() {
                 p.insert_token(token, window, cx);

@@ -10,9 +10,8 @@ use larik_data::{
     snippet_uses_clipboard,
 };
 use lsp_types::{
-    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse,
-    CompletionTextEdit, CompletionTriggerKind, Documentation, MarkupContent, MarkupKind, Range,
-    TextEdit,
+    CompletionContext, CompletionItem, CompletionItemKind, CompletionResponse, CompletionTextEdit,
+    CompletionTriggerKind, Documentation, MarkupContent, MarkupKind, Range, TextEdit,
 };
 
 const MAX_PREFIX_LOOKBACK_BYTES: usize = 96;
@@ -70,11 +69,7 @@ impl CompletionProvider for SqlCompletionProvider {
         cx: &mut App,
     ) -> Task<Result<CompletionResponse>> {
         let rope = text.clone();
-        let snap = self
-            .snapshot
-            .read()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+        let snap = self.snapshot.read().map(|g| g.clone()).unwrap_or_default();
 
         let is_explicit = trigger.trigger_kind == CompletionTriggerKind::INVOKED;
         let typed_prefix = current_word_before_in_rope(&rope, offset).to_ascii_lowercase();
