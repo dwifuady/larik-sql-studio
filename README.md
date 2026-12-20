@@ -45,7 +45,7 @@ Larik SQL Studio is a pure-Rust Cargo workspace (Rust 2024 edition) rendered dir
 | `crates/larik-provider-demo` | In-memory demo database provider for local development and testing. |
 | `crates/larik-core` | Core studio state (`StudioState`, `SpaceState`, `TabState`), SQLite persistence (`StudioStore`), Windows Credential Manager secret backend, notes anchoring engine, snippets, run log, MCP types, and legacy Tauri DB migration. |
 | `crates/larik-mcp` | Standalone stdio MCP server binary (`larik-mcp.exe`) with named-pipe approval bridge to the desktop app. |
-| `crates/larik-update` | UI-free GitHub Releases update engine: release selection, SHA-256 verification, and installer/portable install hand-off. |
+| `studio-shell` (git dependency) | Shared GPUI Arc-style shell, Win32 Mica chrome, settings/update UI, auto-updater engine, and concurrent MCP stdio transport (`studio-core`, `studio-shell`, `studio-update`, `studio-mcp` v0.1.0). |
 | `crates/larik-ui` | Native GPUI desktop application binary (`larik-sql-studio.exe`). |
 
 ## Prerequisites

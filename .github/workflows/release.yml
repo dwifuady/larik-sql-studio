@@ -111,6 +111,50 @@ jobs:
 
           Get-ChildItem $distDir -File | Format-Table Name, Length -AutoSize
 
+      - name: Extract release notes from CHANGELOG.md
+        id: notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $notesFile = "release-notes.md"
+          $hasNotes = $false
+
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content "CHANGELOG.md" -Encoding utf8
+            $capturing = $false
+            $captured = New-Object System.Collections.Generic.List[string]
+            $headerPattern = "^##\s+\[?v?$([regex]::Escape($version))\]?(?:\s|$|-)"
+
+            foreach ($line in $lines) {
+              if (-not $capturing) {
+                if ($line -match $headerPattern) {
+                  $capturing = $true
+                }
+                continue
+              }
+              if ($line -match '^##\s+') {
+                break
+              }
+              $captured.Add($line)
+            }
+
+            $body = ($captured -join "`n").Trim()
+            if ($body.Length -gt 0) {
+              Set-Content -Path $notesFile -Value $body -Encoding utf8
+              $hasNotes = $true
+            }
+          }
+
+          if ($hasNotes) {
+            "body_path=$notesFile" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "generate_release_notes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "Extracted release notes for $version from CHANGELOG.md"
+          } else {
+            "body_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "generate_release_notes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            Write-Host "No CHANGELOG.md section found for $version; falling back to auto-generated release notes"
+          }
+
       - name: Upload assets to draft GitHub Release
         uses: softprops/action-gh-release@v2
         env:
@@ -120,5 +164,6 @@ jobs:
           name: Larik SQL Studio ${{ github.ref_name }}
           draft: true
           prerelease: ${{ steps.version.outputs.prerelease }}
-          generate_release_notes: true
+          body_path: ${{ steps.notes.outputs.body_path }}
+          generate_release_notes: ${{ steps.notes.outputs.generate_release_notes }}
           files: dist/*
